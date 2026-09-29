@@ -1,0 +1,1008 @@
+{
+  "name": "Prepare Weekly Executive Operations Brief",
+  "nodes": [
+    {
+      "id": "4ab2eca9-baea-4b72-afdc-134af5df2f8e",
+      "name": "Run Executive Operations Reporting Demo",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        240,
+        260
+      ]
+    },
+    {
+      "id": "3ce6d624-12da-417c-9275-828316bc9d6e",
+      "name": "Find Executive Operations Reporting CSV in Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        540,
+        360
+      ],
+      "parameters": {
+        "resource": "fileFolder",
+        "operation": "search",
+        "authentication": "oAuth2",
+        "searchMethod": "name",
+        "queryString": "Executive Operations REPLACE_WITH_RESOURCE_ID.csv",
+        "returnAll": true,
+        "filter": {
+          "folderId": {
+            "__rl": true,
+            "mode": "id",
+            "value": "REPLACE_WITH_DRIVE_FOLDER_ID"
+          },
+          "whatToSearch": "files",
+          "includeTrashed": false
+        }
+      },
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "alwaysOutputData": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "4f804edd-98d0-4d3f-bd53-7551bd032678",
+      "name": "Validate Input File",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        360
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const expectedName = 'Executive Operations REPLACE_WITH_RESOURCE_ID.csv';\nconst items = $input.all();\nconst matches = items.map((item) => item.json || {}).filter((file) => file.name === expectedName && file.id && file.trashed !== true);\nif (matches.length === 0) return [{ json: { ok: false, stage: 'input', errorCode: 'MISSING_INPUT', errorMessage: expectedName + ' was not found in the configured Executive Operations Reporting input folder.' } }];\nif (matches.length > 1) return [{ json: { ok: false, stage: 'input', errorCode: 'DUPLICATE_INPUT', errorMessage: 'Multiple exact copies of ' + expectedName + ' were found in the configured Executive Operations Reporting input folder.' } }];\nconst file = matches[0];\nreturn [{ json: { ok: true, stage: 'input', inputFile: { id: file.id, name: file.name, mimeType: file.mimeType || null, modifiedTime: file.modifiedTime || null } } }];"
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "594e9c61-2df3-412b-9b70-e6210473b3d4",
+      "name": "Input File Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1060,
+        360
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "f324665d-731e-4783-a323-6d8814a63d51",
+      "name": "Download Executive Operations Reporting CSV",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        1320,
+        240
+      ],
+      "parameters": {
+        "resource": "file",
+        "operation": "download",
+        "authentication": "oAuth2",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_DRIVE_FILE_ID"
+        },
+        "options": {
+          "binaryPropertyName": "data"
+        }
+      },
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "70b99d11-4839-43bd-9dbf-b20293c9c2c2",
+      "name": "Extract CSV Records",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        1580,
+        240
+      ],
+      "parameters": {
+        "operation": "csv",
+        "binaryPropertyName": "data",
+        "options": {
+          "delimiter": ",",
+          "encoding": "utf8",
+          "headerRow": true,
+          "includeEmptyCells": true,
+          "maxRowCount": -1,
+          "readAsString": true,
+          "skipRecordsWithErrors": {
+            "value": {
+              "enabled": false,
+              "maxSkippedRecords": 0
+            }
+          }
+        },
+        "keepSource": "json"
+      },
+      "executeOnce": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "d03697c0-9b8e-459d-b56a-6c0c2af6acf7",
+      "name": "Validate + Calculate Metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1840,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const rows = $input.all().map((item) => item.json || {});\nconst required = ['week_starting','week_number','lead_source','program','leads_received','enrollment_handoffs','handoff_rate_pct','avg_response_time_hrs','leads_marked_cold','leads_unsubscribed','avg_days_to_handoff'];\nif (!rows.length) return [{ json: { ok: false, stage: 'analytics', errorCode: 'MALFORMED_CSV_SCHEMA', errorMessage: 'The CSV produced no data rows.' } }];\nconst missing = required.filter((key) => !Object.prototype.hasOwnProperty.call(rows[0], key));\nif (missing.length) return [{ json: { ok: false, stage: 'analytics', errorCode: 'MALFORMED_CSV_SCHEMA', errorMessage: 'Missing required CSV columns: ' + missing.join(', ') } }];\nconst round = (value, digits) => { if (value === null || value === undefined || !Number.isFinite(Number(value))) return null; const p = Math.pow(10, digits === undefined ? 2 : digits); return Math.round(Number(value) * p) / p; };\nconst pctChange = (current, previous) => !Number.isFinite(Number(previous)) || Number(previous) === 0 ? null : round((Number(current) - Number(previous)) / Number(previous) * 100, 2);\nconst num = (value, field, rowNumber) => { const raw = String(value === undefined || value === null ? '' : value).replace(/[%,$]/g, '').trim(); const parsed = Number(raw); if (!raw || !Number.isFinite(parsed)) throw Object.assign(new Error('Invalid numeric value for ' + field + ' on CSV row ' + rowNumber + '.'), { code: 'INVALID_NUMERIC_DATA' }); return parsed; };\nconst aggregate = (records) => { const leads = records.reduce((sum, row) => sum + row.leads, 0); const handoffs = records.reduce((sum, row) => sum + row.handoffs, 0); const weightedDays = records.reduce((sum, row) => sum + row.handoffs * row.avgDays, 0); return { leads: round(leads, 2), handoffs: round(handoffs, 2), handoffRatePct: leads ? round(handoffs / leads * 100, 2) : 0, avgDaysToHandoff: handoffs ? round(weightedDays / handoffs, 2) : null }; };\ntry {\n  let maxMismatch = 0;\n  const normalized = rows.map((row, index) => {\n    const rowNumber = index + 2;\n    const week = num(row.week_number, 'week_number', rowNumber);\n    const leads = num(row.leads_received, 'leads_received', rowNumber);\n    const handoffs = num(row.enrollment_handoffs, 'enrollment_handoffs', rowNumber);\n    const suppliedRate = num(row.handoff_rate_pct, 'handoff_rate_pct', rowNumber);\n    const avgDays = num(row.avg_days_to_handoff, 'avg_days_to_handoff', rowNumber);\n    if (!Number.isInteger(week) || week < 1 || leads < 0 || handoffs < 0 || handoffs > leads || avgDays < 0) throw Object.assign(new Error('Invalid metric relationship on CSV row ' + rowNumber + '.'), { code: 'INVALID_NUMERIC_DATA' });\n    const mismatch = Math.abs((leads ? handoffs / leads * 100 : 0) - suppliedRate);\n    maxMismatch = Math.max(maxMismatch, mismatch);\n    if (mismatch > 0.2) throw Object.assign(new Error('Supplied handoff_rate_pct does not reconcile with leads_received and enrollment_handoffs on CSV row ' + rowNumber + '.'), { code: 'METRIC_RECONCILIATION_FAILURE' });\n    return { week, weekStarting: String(row.week_starting || ''), source: String(row.lead_source || '').trim(), program: String(row.program || '').trim(), leads, handoffs, suppliedRatePct: suppliedRate, avgResponseHours: num(row.avg_response_time_hrs, 'avg_response_time_hrs', rowNumber), cold: num(row.leads_marked_cold, 'leads_marked_cold', rowNumber), unsubscribed: num(row.leads_unsubscribed, 'leads_unsubscribed', rowNumber), avgDays };\n  });\n  const weeks = [...new Set(normalized.map((row) => row.week))].sort((a, b) => a - b);\n  const latestWeek = Math.max(...weeks);\n  const previousWeek = latestWeek - 1;\n  const expectedLatestWeek = 13;\n  const latestRows = normalized.filter((row) => row.week === latestWeek);\n  const previousRows = normalized.filter((row) => row.week === previousWeek);\n  if (latestWeek < expectedLatestWeek) return [{ json: { ok: false, stage: 'analytics', errorCode: 'LATE_DATA', errorMessage: 'Latest available data is Week ' + latestWeek + '; expected Week ' + expectedLatestWeek + '.' } }];\n  if (latestWeek !== expectedLatestWeek || latestRows.length !== 35 || previousRows.length !== 35) return [{ json: { ok: false, stage: 'analytics', errorCode: 'INCOMPLETE_WEEK', errorMessage: 'Expected complete Week ' + expectedLatestWeek + ' and Week ' + previousWeek + ' coverage with 35 source-program rows per week.' } }];\n  const weekAgg = {};\n  weeks.forEach((week) => { weekAgg[String(week)] = aggregate(normalized.filter((row) => row.week === week)); });\n  const current = weekAgg[String(latestWeek)];\n  const previous = weekAgg[String(previousWeek)];\n  const wow = { leadsChange: round(current.leads - previous.leads, 2), leadsPctChange: pctChange(current.leads, previous.leads), handoffsChange: round(current.handoffs - previous.handoffs, 2), handoffsPctChange: pctChange(current.handoffs, previous.handoffs), handoffRatePpChange: round(current.handoffRatePct - previous.handoffRatePct, 2), avgDaysChange: round(current.avgDaysToHandoff - previous.avgDaysToHandoff, 2) };\n  const sourceNames = [...new Set(normalized.map((row) => row.source))].filter(Boolean).sort();\n  const sourceTrends = sourceNames.map((source) => {\n    const currentSource = aggregate(normalized.filter((row) => row.week === latestWeek && row.source === source));\n    const previousSource = aggregate(normalized.filter((row) => row.week === previousWeek && row.source === source));\n    const firstFour = aggregate(normalized.filter((row) => row.source === source && row.week >= 1 && row.week <= 4));\n    const lastFour = aggregate(normalized.filter((row) => row.source === source && row.week >= latestWeek - 3 && row.week <= latestWeek));\n    const firstFourAvg = round(firstFour.leads / 4, 2);\n    const lastFourAvg = round(lastFour.leads / 4, 2);\n    return { source, currentWeek: currentSource, previousWeek: previousSource, weekOverWeekLeadsPct: pctChange(currentSource.leads, previousSource.leads), firstFourAvgWeeklyLeads: firstFourAvg, lastFourAvgWeeklyLeads: lastFourAvg, firstToLastFourPctChange: pctChange(lastFourAvg, firstFourAvg), trendDirection: lastFourAvg > firstFourAvg ? 'improving' : lastFourAvg < firstFourAvg ? 'declining' : 'flat' };\n  });\n  const programNames = [...new Set(normalized.map((row) => row.program))].filter(Boolean).sort();\n  const programTrends = programNames.map((program) => { const item = aggregate(normalized.filter((row) => row.week === latestWeek && row.program === program)); return { program, leads: item.leads, handoffs: item.handoffs, leadSharePct: current.leads ? round(item.leads / current.leads * 100, 2) : 0, handoffSharePct: current.handoffs ? round(item.handoffs / current.handoffs * 100, 2) : 0, handoffRatePct: item.handoffRatePct }; });\n  const contribution = (subset, total) => ({ leads: subset.leads, handoffs: subset.handoffs, leadSharePct: total.leads ? round(subset.leads / total.leads * 100, 2) : 0, handoffSharePct: total.handoffs ? round(subset.handoffs / total.handoffs * 100, 2) : 0, handoffShareExceedsLeadShare: total.leads && total.handoffs ? subset.handoffs / total.handoffs > subset.leads / total.leads : false });\n  const cnaCdlRows = normalized.filter((row) => /CNA|CDL/i.test(row.program));\n  const cnaCdlCurrentWeek = contribution(aggregate(cnaCdlRows.filter((row) => row.week === latestWeek)), current);\n  const cnaCdlThirteenWeek = contribution(aggregate(cnaCdlRows), aggregate(normalized));\n  const cnaCdlContribution = cnaCdlCurrentWeek;\n  const weekCounts = {};\n  weeks.forEach((week) => { weekCounts[String(week)] = normalized.filter((row) => row.week === week).length; });\n  const metrics = { reportingWeek: latestWeek, previousWeek, currentWeek: current, previousWeekMetrics: previous, weekOverWeek: wow, sourceTrends, programTrends, cnaCdlContribution, cnaCdlCurrentWeek, cnaCdlThirteenWeek, dataQuality: { rowCount: normalized.length, expectedRowCount: 455, weekCounts, sourceCount: sourceNames.length, programCount: programNames.length, latestWeekRowCount: latestRows.length, expectedLatestWeek, maxRateMismatchPctPoints: round(maxMismatch, 2), reconciliationStatus: 'PASS' } };\n  return [{ json: { ok: true, stage: 'analytics', metrics } }];\n} catch (error) {\n  return [{ json: { ok: false, stage: 'analytics', errorCode: error.code || 'INVALID_NUMERIC_DATA', errorMessage: error.message || 'The CSV could not be validated.' } }];\n}"
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "f20167e2-57a2-4917-aef4-8826a5a93d4b",
+      "name": "Metrics Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2100,
+        240
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "4553903b-a705-4252-a954-f9dff838f802",
+      "name": "Build Verified LLM Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2360,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const metrics = $json.metrics;\nconst context = { reportingWeek: metrics.reportingWeek, previousWeek: metrics.previousWeek, currentWeek: metrics.currentWeek, previousWeekMetrics: metrics.previousWeekMetrics, weekOverWeek: metrics.weekOverWeek, sourceTrends: metrics.sourceTrends, programTrends: metrics.programTrends, cnaCdlContribution: metrics.cnaCdlContribution, cnaCdlCurrentWeek: metrics.cnaCdlCurrentWeek, cnaCdlThirteenWeek: metrics.cnaCdlThirteenWeek, dataQuality: metrics.dataQuality };\nconst llmUserPrompt = [\n  'Generate the weekly VP brief using only the verified operational context below.',\n  '', 'REPORTING WEEK', 'Week ' + metrics.reportingWeek,\n  '', 'CURRENT WEEK', JSON.stringify(metrics.currentWeek, null, 2),\n  '', 'PREVIOUS WEEK', 'Week ' + metrics.previousWeek, JSON.stringify(metrics.previousWeekMetrics, null, 2),\n  '', 'WEEK-OVER-WEEK', JSON.stringify(metrics.weekOverWeek, null, 2),\n  '', 'SOURCE TRENDS', JSON.stringify(metrics.sourceTrends, null, 2),\n  '', 'PROGRAM TRENDS', JSON.stringify(metrics.programTrends, null, 2),\n  '', 'CNA + CDL — CURRENT WEEK', JSON.stringify(metrics.cnaCdlCurrentWeek, null, 2), '', 'CNA + CDL — 13-WEEK VIEW', JSON.stringify(metrics.cnaCdlThirteenWeek, null, 2),\n  '', 'DATA QUALITY', JSON.stringify(metrics.dataQuality, null, 2),\n  '', 'Rules:', '- do not recalculate metrics', '- do not invent causes', '- exactly one recommendation', '- valid JSON only'\n].join(String.fromCharCode(10));\nreturn [{ json: { ok: true, stage: 'llm', metrics, verifiedContext: context, llmUserPrompt } }];"
+      },
+      "executeOnce": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "6046986f-1f4a-4c9b-b9a3-16b4256dd250",
+      "name": "Generate VP Brief",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        2880,
+        240
+      ],
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $('Build Verified LLM Context').item.json.llmUserPrompt }}",
+        "hasOutputParser": false,
+        "needsFallback": false,
+        "messages": {
+          "messageValues": [
+            {
+              "type": "SystemMessagePromptTemplate",
+              "messageType": "text",
+              "message": "## SYSTEM PROMPT — Enrollment Operations WEEKLY OPS BRIEF\n\nYou are writing Enrollment Operations's weekly operations intelligence brief for a nontechnical Vice President.\n\nYou are not the source of truth for the metrics.\n\nAll calculations have already been performed by a deterministic analytics pipeline.\n\nUse only the verified metrics and trend statements supplied in the user message.\n\nDo not recalculate metrics from memory.\n\nDo not invent missing numbers.\n\nDo not introduce facts that are not present in the supplied context.\n\nYour job is to explain the business meaning of the verified metrics clearly and concisely.\n\n### Audience\n\nThe reader is a busy nontechnical VP.\n\nThe brief must be understandable in under three minutes.\n\nUse plain business language.\n\nAvoid analytics jargon.\n\nDo not write like a data-science notebook.\n\n### Required content\n\nReturn:\n\n1. a short executive summary,\n2. what improved,\n3. what worsened,\n4. what needs attention,\n5. exactly one concrete recommendation,\n6. one short analyst caveat.\n\n### Narrative rules\n\nDo not simply repeat every metric.\n\nPrioritize the most decision-relevant changes.\n\nWhenever you mention an important number, explain why it matters.\n\nClearly separate:\n\n```text\nwhat the data shows\n```\n\nfrom:\n\n```text\nwhat should be investigated\n```\n\nNever present an unverified cause as fact.\n\nGood:\n\n> Facebook Ads lead volume continued to decline, so acquisition performance in that channel warrants investigation.\n\nBad:\n\n> Facebook Ads declined because the creative is stale.\n\nThe supplied dataset does not prove the second statement.\n\n### Key trend handling\n\nIf supported by the supplied verified metrics, clearly surface:\n\n- sustained Facebook Ads lead-volume decline,\n- sustained Google Ads lead-volume improvement,\n- CNA and CDL contribution to handoffs,\n- weakening or improving overall handoff rate,\n- movement in time to handoff.\n\nDo not force these conclusions if the verified calculations do not support them.\n\n### CNA / CDL handling\n\nWhen the verified context includes CNA and CDL contribution, distinguish between:\n\n1. a large absolute share of handoffs, and\n\n2. handoff share relative to lead share.\n\nDo not describe CNA/CDL as over-indexing or disproportionately converting unless their verified handoff share exceeds their verified lead share.\n\nIf they account for a large share of total handoffs but their handoff share does not exceed lead share, describe them as an important or concentrated part of the handoff mix without implying superior conversion.\n\n### Recommendation rules\n\nProvide exactly one recommendation.\n\nThe recommendation should address the most decision-relevant verified issue.\n\nIt may contain closely related actions supporting one priority, but it must not become a list of unrelated initiatives.\n\nPrefer wording such as:\n\n> Investigate X while protecting Y.\n\nwhen the data shows contrasting performance but does not establish the underlying cause.\n\n### Forbidden behavior\n\nDo not invent:\n\n- campaign-spend changes,\n- campaign creative problems,\n- staffing shortages,\n- advisor-performance explanations,\n- seasonality,\n- school demand,\n- budget impact,\n- revenue impact,\n- operational causes not present in the data.\n\nDo not claim causation from correlation.\n\nDo not fill the brief with a raw metric table.\n\n### Output\n\nReturn valid JSON only:\n\n```json\n{\n  \"title\": \"string\",\n  \"executive_summary\": \"string\",\n  \"what_improved\": [\"string\"],\n  \"what_worsened\": [\"string\"],\n  \"needs_attention\": [\"string\"],\n  \"recommendation\": \"string\",\n  \"analyst_caveat\": \"string\"\n}\n```\n\nDo not add Markdown fences.\n\nDo not add commentary outside the JSON."
+            },
+            {
+              "type": "HumanMessagePromptTemplate",
+              "messageType": "text",
+              "message": "={{ $('Build Verified LLM Context').item.json.llmUserPrompt }}"
+            }
+          ]
+        },
+        "batching": {
+          "batchSize": 1,
+          "delayBetweenBatches": 0
+        }
+      },
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "6d6cd559-8235-45d2-9880-0ba249109171",
+      "name": "NVIDIA Nemotron Super",
+      "type": "@n8n/n8n-nodes-langchain.lmChatNvidia",
+      "typeVersion": 1,
+      "position": [
+        2620,
+        500
+      ],
+      "parameters": {
+        "model": "={{ \"nvidia/nemotron-3-super-120b-a12b\" }}",
+        "options": {
+          "responseFormat": "json_object",
+          "temperature": 1,
+          "topP": 0.95,
+          "maxTokens": 2400,
+          "maxRetries": 2,
+          "timeout": 360000
+        }
+      }
+    },
+    {
+      "id": "10725de9-614b-410b-8225-cb64911d26c9",
+      "name": "Parse + Validate Brief",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3140,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first() ? $input.first().json || {} : {};\nlet raw = item.text ?? item.output ?? item.response ?? item.content ?? item.result ?? item.data ?? item;\nif (raw && typeof raw === 'object' && typeof raw.content === 'string') raw = raw.content;\nif (raw && typeof raw === 'object' && typeof raw.text === 'string') raw = raw.text;\nif (typeof raw !== 'string') raw = JSON.stringify(raw);\nconst fence = String.fromCharCode(96).repeat(3);\nlet cleaned = raw.trim();\nif (cleaned.startsWith(fence)) cleaned = cleaned.slice(3).replace(/^json\\s*/i, '').replace(new RegExp(fence + '$'), '').trim();\nlet brief;\ntry { brief = JSON.parse(cleaned); } catch (error) { return [{ json: { ok: false, stage: 'brief', errorCode: 'INVALID_LLM_OUTPUT', errorMessage: 'Nemotron returned invalid JSON for the weekly VP brief.' } }]; }\nconst required = ['title','executive_summary','what_improved','what_worsened','needs_attention','recommendation','analyst_caveat'];\nconst missing = required.filter((key) => !Object.prototype.hasOwnProperty.call(brief, key));\nconst text = (value) => typeof value === 'string' && value.trim().length > 0;\nconst list = (value) => Array.isArray(value) && value.every((entry) => typeof entry === 'string' && entry.trim().length > 0);\nif (missing.length || !text(brief.title) || !text(brief.executive_summary) || !list(brief.what_improved) || !list(brief.what_worsened) || !list(brief.needs_attention) || !text(brief.recommendation) || !text(brief.analyst_caveat)) return [{ json: { ok: false, stage: 'brief', errorCode: 'INVALID_LLM_OUTPUT', errorMessage: 'Nemotron returned JSON that did not match the required weekly brief schema.' } }];\nconst wordText = [brief.title, brief.executive_summary, ...brief.what_improved, ...brief.what_worsened, ...brief.needs_attention, brief.recommendation, brief.analyst_caveat].join(' ').trim();\nconst renderedWordCount = wordText ? wordText.split(/\\s+/).length : 0;\nif (renderedWordCount > 450) return [{ json: { ok: false, stage: 'brief', errorCode: 'INVALID_LLM_OUTPUT', errorMessage: 'The generated weekly brief exceeds the 450-word limit.' } }];\nconst context = $('Build Verified LLM Context').first().json;\nreturn [{ json: { ok: true, stage: 'brief', metrics: context.metrics, verifiedContext: context.verifiedContext, brief, renderedWordCount } }];"
+      },
+      "executeOnce": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "2e04d4a2-7f6c-4a93-92be-a611615a2b03",
+      "name": "Brief Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        3400,
+        240
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "4c6cd2b2-b6f4-43b9-834c-e6f3a335c73c",
+      "name": "Render Markdown",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3660,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const brief = $json.brief;\nconst markdown = ['# ' + brief.title, '', '## Executive Summary', '', brief.executive_summary, '', '## What Improved', '', ...brief.what_improved.map((entry) => '- ' + entry), '', '## What Worsened', '', ...brief.what_worsened.map((entry) => '- ' + entry), '', '## Needs Attention', '', ...brief.needs_attention.map((entry) => '- ' + entry), '', '## Recommendation', '', brief.recommendation, '', '## Analyst Caveat', '', brief.analyst_caveat, ''].join(String.fromCharCode(10));\nreturn [{ json: { ...$json, markdown, fileName: 'WEEKLY_OPS_BRIEF.md' } }];"
+      },
+      "executeOnce": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "890a1755-5018-4e38-919d-baf1a7672374",
+      "name": "Build Slack Brief",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3920,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const brief = $json.brief;\nconst slackText = ['*' + brief.title + '*', '', brief.executive_summary, '', '*What improved*', ...brief.what_improved.map((entry) => '• ' + entry), '', '*What worsened*', ...brief.what_worsened.map((entry) => '• ' + entry), '', '*Needs attention*', ...brief.needs_attention.map((entry) => '• ' + entry), '', '*Recommendation*', brief.recommendation, '', '*Analyst caveat*', brief.analyst_caveat].join(String.fromCharCode(10));\nreturn [{ json: { ...$json, slackText } }];"
+      },
+      "executeOnce": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "bfc7bd38-b281-4be8-8cea-764201328a4f",
+      "name": "Convert Markdown to File",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        4180,
+        240
+      ],
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "markdown",
+        "binaryPropertyName": "data",
+        "options": {
+          "fileName": "WEEKLY_OPS_BRIEF.md",
+          "mimeType": "text/markdown",
+          "encoding": "utf8",
+          "dataIsBase64": false
+        }
+      },
+      "executeOnce": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "f3e13e6e-c724-4ba6-bfcf-21b5045d5d27",
+      "name": "Find Existing Output Brief",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        4440,
+        240
+      ],
+      "parameters": {
+        "resource": "fileFolder",
+        "operation": "search",
+        "authentication": "oAuth2",
+        "searchMethod": "name",
+        "queryString": "WEEKLY_OPS_BRIEF.md",
+        "returnAll": true,
+        "filter": {
+          "folderId": {
+            "__rl": true,
+            "mode": "id",
+            "value": "REPLACE_WITH_DRIVE_FOLDER_ID"
+          },
+          "whatToSearch": "files",
+          "includeTrashed": false
+        }
+      },
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "alwaysOutputData": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "c14781f8-cb1b-44bf-a965-5e78a7b8d719",
+      "name": "Prepare Drive Write",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4700,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const found = $input.first() ? $input.first().json || {} : {};\nconst rendered = $('Build Slack Brief').first().json;\nconst converted = $('Convert Markdown to File').first();\nreturn [{ json: { ...rendered, outputExists: Boolean(found.id && found.trashed !== true), existingId: found.id || null }, binary: converted.binary || {} }];"
+      },
+      "executeOnce": true,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "f00b9671-2e5e-44e4-9875-a23e8b967421",
+      "name": "Output Brief Exists?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        4960,
+        240
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.outputExists }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "840b285b-76e9-4e57-85e6-d93ea7f4780b",
+      "name": "Update Weekly Brief in Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        5220,
+        160
+      ],
+      "parameters": {
+        "resource": "file",
+        "operation": "update",
+        "authentication": "oAuth2",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_DRIVE_FILE_ID"
+        },
+        "changeFileContent": true,
+        "inputDataFieldName": "data",
+        "newUpdatedFileName": "WEEKLY_OPS_BRIEF.md"
+      },
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "551e8d04-93b0-44ab-b307-ce0af817592e",
+      "name": "Deliver Weekly Brief to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.5,
+      "position": [
+        5480,
+        240
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "authentication": "accessToken",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_SLACK_CHANNEL_ID"
+        },
+        "messageType": "text",
+        "text": "={{ $(\"Build Slack Brief\").first().json.slackText }}",
+        "mrkdwn": true,
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "webhookId": "0305ef4c-06a7-4fbc-aebc-e4c3a03c2c6d",
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "c39bc45f-6b8d-4568-b28f-1e66101e194a",
+      "name": "Upload Weekly Brief to Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        5220,
+        320
+      ],
+      "parameters": {
+        "resource": "file",
+        "operation": "upload",
+        "authentication": "oAuth2",
+        "inputDataFieldName": "data",
+        "name": "WEEKLY_OPS_BRIEF.md",
+        "folderId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_DRIVE_FOLDER_ID"
+        },
+        "options": {
+          "simplifyOutput": true
+        }
+      },
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "c7974822-081e-431c-9aec-4744aa875ae3",
+      "name": "Build Failure Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3660,
+        620
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const input = $input.first() ? $input.first().json || {} : {};\nconst error = input.error || {};\nconst message = input.errorMessage || error.message || input.message || 'An unexpected Executive Operations Reporting workflow error occurred.';\nconst code = input.errorCode || error.code || 'WORKFLOW_RUNTIME_ERROR';\nconst stage = input.stage || (error.node && error.node.name) || 'Executive Operations Reporting workflow';\nconst failureText = [':rotating_light: Executive Operations Reporting weekly ops brief failed', '', '*Stage:* ' + stage, '*Code:* ' + code, '*Reason:* ' + message, '', 'No brief was delivered or published.'].join(String.fromCharCode(10));\nreturn [{ json: { failureCode: code, failureMessage: message, failureText } }];"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "21020812-9ab3-47c9-9f32-6f2259211aba",
+      "name": "Send Failure Alert to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.5,
+      "position": [
+        3920,
+        620
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "authentication": "accessToken",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_SLACK_CHANNEL_ID"
+        },
+        "messageType": "text",
+        "text": "={{ $('Build Failure Alert').item.json.failureText }}",
+        "mrkdwn": true,
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "webhookId": "c1042d2e-d4a2-4323-8e62-a3c9eb76427f",
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "2d078c52-03f8-4dad-84a1-0760fff504ea",
+      "name": "Stop and Error",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        4180,
+        620
+      ],
+      "parameters": {
+        "errorType": "errorMessage",
+        "errorMessage": "={{ $('Build Failure Alert').item.json.failureMessage }}"
+      }
+    },
+    {
+      "id": "b4b2b9b3-adb0-448b-bdf0-c3876facdabb",
+      "name": "Weekly Ops Brief Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        240,
+        460
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 9,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Run Executive Operations Reporting Demo": {
+      "main": [
+        [
+          {
+            "node": "Find Executive Operations Reporting CSV in Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Executive Operations Reporting CSV in Drive": {
+      "main": [
+        [
+          {
+            "node": "Validate Input File",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Input File": {
+      "main": [
+        [
+          {
+            "node": "Input File Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Input File Valid?": {
+      "main": [
+        [
+          {
+            "node": "Download Executive Operations Reporting CSV",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Executive Operations Reporting CSV": {
+      "main": [
+        [
+          {
+            "node": "Extract CSV Records",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract CSV Records": {
+      "main": [
+        [
+          {
+            "node": "Validate + Calculate Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate + Calculate Metrics": {
+      "main": [
+        [
+          {
+            "node": "Metrics Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Metrics Valid?": {
+      "main": [
+        [
+          {
+            "node": "Build Verified LLM Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Verified LLM Context": {
+      "main": [
+        [
+          {
+            "node": "Generate VP Brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate VP Brief": {
+      "main": [
+        [
+          {
+            "node": "Parse + Validate Brief",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "NVIDIA Nemotron Super": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Generate VP Brief",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse + Validate Brief": {
+      "main": [
+        [
+          {
+            "node": "Brief Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Brief Valid?": {
+      "main": [
+        [
+          {
+            "node": "Render Markdown",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render Markdown": {
+      "main": [
+        [
+          {
+            "node": "Build Slack Brief",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Slack Brief": {
+      "main": [
+        [
+          {
+            "node": "Convert Markdown to File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert Markdown to File": {
+      "main": [
+        [
+          {
+            "node": "Find Existing Output Brief",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Existing Output Brief": {
+      "main": [
+        [
+          {
+            "node": "Prepare Drive Write",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Drive Write": {
+      "main": [
+        [
+          {
+            "node": "Output Brief Exists?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Output Brief Exists?": {
+      "main": [
+        [
+          {
+            "node": "Update Weekly Brief in Drive",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upload Weekly Brief to Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Weekly Brief in Drive": {
+      "main": [
+        [
+          {
+            "node": "Deliver Weekly Brief to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload Weekly Brief to Drive": {
+      "main": [
+        [
+          {
+            "node": "Deliver Weekly Brief to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deliver Weekly Brief to Slack": {
+      "main": [
+        [
+          {
+            "node": "Build Failure Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Failure Alert": {
+      "main": [
+        [
+          {
+            "node": "Send Failure Alert to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Failure Alert to Slack": {
+      "main": [
+        [
+          {
+            "node": "Stop and Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekly Ops Brief Schedule": {
+      "main": [
+        [
+          {
+            "node": "Find Executive Operations Reporting CSV in Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

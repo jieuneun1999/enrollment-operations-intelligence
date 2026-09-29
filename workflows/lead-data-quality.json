@@ -1,0 +1,670 @@
+{
+  "name": "Normalize and Validate Lead Data",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "7389c1ae-c5ea-428a-8371-40bf97ab95bd",
+      "name": "Start Lead Data Quality Pipeline",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "delimiter": ",",
+          "encoding": "utf8",
+          "headerRow": true,
+          "includeEmptyCells": true,
+          "maxRowCount": -1
+        }
+      },
+      "id": "aac679ec-7bca-476a-b4a5-82c4df6a2513",
+      "name": "Extract CSV Rows",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        896,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst inputItems = $input.all();\nconst expectedSources = ['Facebook Lead Ad', 'Google Ads', 'Heyflow'];\nconst sourceCounts = Object.fromEntries(expectedSources.map((source) => [source, 0]));\nconst sourceCounters = Object.fromEntries(expectedSources.map((source) => [source, 0]));\n\nfunction scalar(value) {\n  if (value === null || value === undefined) return null;\n  const text = String(value).trim();\n  return text.length > 0 ? text : null;\n}\n\nfunction collapse(value) {\n  const text = scalar(value);\n  return text === null ? null : text.replace(/\\s+/g, ' ');\n}\n\nfunction titleCase(value) {\n  const text = collapse(value);\n  return text === null\n    ? null\n    : text.toLowerCase().replace(/\\b[a-z]/g, (character) => character.toUpperCase());\n}\n\nfunction normalizeEmail(value) {\n  const email = scalar(value);\n  if (email === null) return null;\n  const normalized = email.toLowerCase();\n  return /^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(normalized) ? normalized : null;\n}\n\nfunction normalizePhone(value) {\n  const phone = scalar(value);\n  if (phone === null) return null;\n  let digits = phone.replace(/\\D/g, '');\n  if (digits.length === 11 && digits.startsWith('1')) digits = digits.slice(1);\n  return /^\\d{10}$/.test(digits) ? digits : null;\n}\n\nfunction normalizeDate(value) {\n  const dateText = scalar(value);\n  if (dateText === null) return null;\n\n  let candidate = dateText;\n  const dateOnly = /^(\\d{4}-\\d{2}-\\d{2})$/.exec(dateText);\n  const dateAndTime = /^(\\d{4}-\\d{2}-\\d{2})\\s+(\\d{1,2}):(\\d{2})$/.exec(dateText);\n\n  if (dateOnly) {\n    candidate = dateOnly[1] + 'T00:00:00.000Z';\n  } else if (dateAndTime) {\n    candidate = dateAndTime[1]\n      + 'T'\n      + dateAndTime[2].padStart(2, '0')\n      + ':'\n      + dateAndTime[3]\n      + ':00.000Z';\n  }\n\n  const timestamp = Date.parse(candidate);\n  return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;\n}\n\nfunction unique(values) {\n  return [...new Set(values.filter((value) => value !== null && value !== undefined && value !== ''))];\n}\n\nconst normalizedRows = inputItems.map((item, index) => {\n  const raw = item.json ?? {};\n  const source = collapse(raw.source);\n\n  if (!expectedSources.includes(source)) {\n    throw new Error(\n      'Unsupported or missing source schema at extracted row '\n      + String(index + 1)\n      + ': '\n      + String(source ?? 'null'),\n    );\n  }\n\n  sourceCounts[source] += 1;\n  sourceCounters[source] += 1;\n\n  const rawNameValue = source === 'Facebook Lead Ad'\n    ? scalar(raw.full_name)\n    : source === 'Google Ads'\n      ? scalar(raw.name)\n      : [scalar(raw.firstName), scalar(raw.lastName)].filter(Boolean).join(' ') || null;\n  const cleanedName = collapse(rawNameValue);\n  const fullName = titleCase(cleanedName);\n  const normalizedName = fullName === null ? null : fullName.toLowerCase();\n\n  const rawEmailValue = source === 'Facebook Lead Ad'\n    ? raw.email_address\n    : source === 'Google Ads'\n      ? raw.contact_email\n      : raw.emailAddr;\n  const rawEmail = scalar(rawEmailValue);\n  const normalizedEmail = normalizeEmail(rawEmailValue);\n\n  const rawPhoneValue = source === 'Facebook Lead Ad'\n    ? raw.phone_number\n    : source === 'Google Ads'\n      ? raw.contact_phone\n      : raw.mobilePhone;\n  const rawPhone = scalar(rawPhoneValue);\n  const normalizedPhone = normalizePhone(rawPhoneValue);\n\n  const rawProgramValue = source === 'Facebook Lead Ad'\n    ? raw.program_of_interest\n    : source === 'Google Ads'\n      ? raw.program\n      : raw.interested_program;\n  const programRaw = collapse(rawProgramValue);\n\n  const rawStateValue = source === 'Facebook Lead Ad'\n    ? raw.state\n    : source === 'Google Ads'\n      ? raw.state_province\n      : raw.location_state;\n  const rawState = scalar(rawStateValue);\n  const state = rawState === null ? null : rawState.toUpperCase();\n\n  const rawDateValue = source === 'Facebook Lead Ad'\n    ? raw.date_submitted\n    : source === 'Google Ads'\n      ? raw.lead_date\n      : raw.submission_timestamp;\n  const submittedAt = normalizeDate(rawDateValue);\n\n  const rowQualityFlags = [];\n  const normalizationActions = [];\n\n  if (fullName !== null && rawNameValue !== fullName) {\n    normalizationActions.push('NAME_FORMAT_NORMALIZED');\n  }\n\n  if (rawEmail !== null && normalizedEmail !== null && rawEmail !== normalizedEmail) {\n    normalizationActions.push('EMAIL_FORMAT_NORMALIZED');\n  }\n\n  if (rawPhone === null) {\n    rowQualityFlags.push('MISSING_PHONE');\n  } else if (normalizedPhone === null) {\n    rowQualityFlags.push('INVALID_PHONE');\n  } else if (rawPhone !== normalizedPhone) {\n    normalizationActions.push('PHONE_FORMAT_NORMALIZED');\n  }\n\n  if (normalizedEmail === null) {\n    rowQualityFlags.push('MISSING_OR_INVALID_EMAIL');\n  }\n\n  if (rawState === null) {\n    rowQualityFlags.push('MISSING_STATE');\n  } else if (rawState !== state) {\n    normalizationActions.push('STATE_FORMAT_NORMALIZED');\n  }\n\n  if (submittedAt === null) {\n    rowQualityFlags.push('INVALID_SUBMISSION_DATE');\n  } else if (scalar(rawDateValue) !== submittedAt) {\n    normalizationActions.push('DATE_FORMAT_NORMALIZED');\n  }\n\n  if (programRaw === null) {\n    rowQualityFlags.push('MISSING_PROGRAM');\n  } else if (programRaw.toLowerCase() === 'not sure') {\n    rowQualityFlags.push('UNCERTAIN_PROGRAM');\n  }\n\n  const sourceMetadataFields = source === 'Facebook Lead Ad'\n    ? ['ad_campaign', 'consent_given']\n    : source === 'Google Ads'\n      ? ['google_campaign', 'gclid', 'opt_in']\n      : ['utm_source', 'how_did_you_hear'];\n\n  const sourceMetadata = {};\n  for (const fieldName of sourceMetadataFields) {\n    const fieldValue = scalar(raw[fieldName]);\n    if (fieldValue !== null) sourceMetadata[fieldName] = fieldValue;\n  }\n\n  const sourceKey = source.toLowerCase().replace(/[^a-z0-9]+/g, '_');\n\n  return {\n    source,\n    source_row_id: sourceKey + ':' + String(sourceCounters[source]).padStart(3, '0'),\n    full_name: fullName,\n    normalized_name: normalizedName,\n    email: normalizedEmail,\n    normalized_email: normalizedEmail,\n    phone: normalizedPhone,\n    normalized_phone: normalizedPhone,\n    program_raw: programRaw,\n    program_interest: null,\n    state,\n    submitted_at: submittedAt,\n    source_metadata: sourceMetadata,\n    row_quality_flags: unique(rowQualityFlags),\n    normalization_actions: unique(normalizationActions),\n  };\n});\n\nfor (const expectedSource of expectedSources) {\n  if (sourceCounts[expectedSource] === 0) {\n    throw new Error('Expected source type is completely absent: ' + expectedSource);\n  }\n}\n\nif (normalizedRows.length === 0) {\n  throw new Error('No usable lead rows were found after CSV extraction');\n}\n\nreturn normalizedRows.map((json) => ({ json }));\n"
+      },
+      "id": "51dd304b-07d4-4cf2-ab9f-dcc2e7f2c344",
+      "name": "Normalize and Validate Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst inputRows = $input.all().map((item) => item.json ?? {});\nif (inputRows.length === 0) {\n  throw new Error('Canonicalization received no normalized rows');\n}\n\nconst PROGRAMS = [\n  'CDL Truck Driver',\n  'Certified Nursing Assistant',\n  'Cosmetology',\n  'Dental Assistant',\n  'Electrical Technician',\n  'HVAC Technician',\n  'Medical Assistant',\n  'Pharmacy Technician',\n  'Phlebotomy',\n  'Welding',\n  'Unknown',\n];\n\nfunction programKey(value) {\n  if (value === null || value === undefined) return '';\n  return String(value)\n    .trim()\n    .toLowerCase()\n    .replace(/[^a-z0-9]+/g, ' ')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nconst programLookup = new Map(PROGRAMS.map((program) => [programKey(program), program]));\n\nfunction unique(values) {\n  return [...new Set(values.filter((value) => value !== null && value !== undefined && value !== ''))];\n}\n\nfunction addEvidence(evidence, key, value) {\n  if (value === null || value === undefined || value === '') return;\n  evidence[key] ??= [];\n  if (!evidence[key].includes(value)) evidence[key].push(value);\n}\n\nconst classifiedRows = inputRows.map((row) => {\n  const flags = new Set(row.row_quality_flags ?? []);\n  const rawKey = programKey(row.program_raw);\n  let programInterest = 'Unknown';\n\n  if (!rawKey) {\n    flags.add('MISSING_PROGRAM');\n  } else if (rawKey === programKey('not sure')) {\n    flags.add('UNCERTAIN_PROGRAM');\n  } else if (programLookup.has(rawKey)) {\n    programInterest = programLookup.get(rawKey);\n  } else {\n    flags.add('UNRECOGNIZED_PROGRAM');\n  }\n\n  return {\n    ...row,\n    program_interest: programInterest,\n    row_quality_flags: [...flags],\n  };\n});\n\nconst parent = classifiedRows.map((_, index) => index);\nfunction find(index) {\n  let current = index;\n  while (parent[current] !== current) {\n    parent[current] = parent[parent[current]];\n    current = parent[current];\n  }\n  return current;\n}\nfunction union(left, right) {\n  const leftRoot = find(left);\n  const rightRoot = find(right);\n  if (leftRoot !== rightRoot) parent[rightRoot] = leftRoot;\n}\n\nconst identityFlags = classifiedRows.map(() => new Set());\nconst identityEvidence = classifiedRows.map(() => ({}));\n\nfor (let left = 0; left < classifiedRows.length; left += 1) {\n  for (let right = left + 1; right < classifiedRows.length; right += 1) {\n    const a = classifiedRows[left];\n    const b = classifiedRows[right];\n\n    if (a.normalized_email && b.normalized_email && a.normalized_email === b.normalized_email) {\n      if (\n        a.normalized_name\n        && b.normalized_name\n        && a.normalized_name === b.normalized_name\n      ) {\n        union(left, right);\n      } else {\n        identityFlags[left].add('EMAIL_IDENTITY_CONFLICT');\n        identityFlags[right].add('EMAIL_IDENTITY_CONFLICT');\n        addEvidence(identityEvidence[left], 'email_identity_names', a.full_name);\n        addEvidence(identityEvidence[left], 'email_identity_names', b.full_name);\n        addEvidence(identityEvidence[right], 'email_identity_names', a.full_name);\n        addEvidence(identityEvidence[right], 'email_identity_names', b.full_name);\n      }\n    }\n\n    if (a.normalized_phone && b.normalized_phone && a.normalized_phone === b.normalized_phone) {\n      if (\n        a.normalized_email\n        && b.normalized_email\n        && a.normalized_email !== b.normalized_email\n      ) {\n        identityFlags[left].add('POSSIBLE_DUPLICATE_PHONE');\n        identityFlags[right].add('POSSIBLE_DUPLICATE_PHONE');\n        addEvidence(identityEvidence[left], 'phone_identity_emails', a.email);\n        addEvidence(identityEvidence[left], 'phone_identity_emails', b.email);\n        addEvidence(identityEvidence[right], 'phone_identity_emails', a.email);\n        addEvidence(identityEvidence[right], 'phone_identity_emails', b.email);\n      } else if (\n        a.normalized_name\n        && b.normalized_name\n        && a.normalized_name === b.normalized_name\n      ) {\n        union(left, right);\n      }\n    }\n  }\n}\n\nconst groups = new Map();\nfor (let index = 0; index < classifiedRows.length; index += 1) {\n  const root = find(index);\n  if (!groups.has(root)) groups.set(root, []);\n  groups.get(root).push(index);\n}\n\nfunction distinctFieldValues(rows, fieldName) {\n  return unique(rows.map((row) => row[fieldName]));\n}\n\nfunction resolveField(rows, fieldName, flagSet, conflictDetails) {\n  const values = distinctFieldValues(rows, fieldName);\n  if (values.length > 1) {\n    flagSet.add(fieldName.toUpperCase() + '_CONFLICT');\n    conflictDetails[fieldName] = values;\n    return null;\n  }\n  return values[0] ?? null;\n}\n\nfunction dateRange(rows) {\n  const dates = rows\n    .map((row) => row.submitted_at)\n    .filter(Boolean)\n    .sort((left, right) => Date.parse(left) - Date.parse(right));\n  return {\n    first: dates[0] ?? null,\n    last: dates[dates.length - 1] ?? null,\n  };\n}\n\nfunction slug(value) {\n  return String(value ?? '')\n    .toLowerCase()\n    .replace(/[^a-z0-9]+/g, '-')\n    .replace(/^-+|-+$/g, '');\n}\n\nconst usedKeys = new Set();\nconst canonicalLeads = [];\n\nfor (const groupIndices of groups.values()) {\n  const rows = groupIndices.map((index) => classifiedRows[index]);\n  const groupFlags = new Set();\n  const conflictDetails = {};\n\n  for (let rowOffset = 0; rowOffset < groupIndices.length; rowOffset += 1) {\n    const index = groupIndices[rowOffset];\n    const row = rows[rowOffset];\n    for (const flag of row.row_quality_flags ?? []) groupFlags.add(flag);\n    for (const flag of identityFlags[index]) groupFlags.add(flag);\n    const evidence = identityEvidence[index];\n    if (evidence.email_identity_names?.length) {\n      conflictDetails.email_identity = {\n        matched_email: row.email,\n        candidate_names: evidence.email_identity_names,\n      };\n    }\n    if (evidence.phone_identity_emails?.length) {\n      conflictDetails.phone_identity = {\n        matched_phone: row.phone,\n        candidate_emails: evidence.phone_identity_emails,\n      };\n    }\n  }\n\n  const fullName = resolveField(rows, 'full_name', groupFlags, conflictDetails);\n  const email = resolveField(rows, 'email', groupFlags, conflictDetails);\n  const phoneCandidates = distinctFieldValues(rows, 'phone');\n  let phone = phoneCandidates[0] ?? null;\n  if (phoneCandidates.length > 1) {\n    phone = null;\n    groupFlags.add('PHONE_CONFLICT');\n    conflictDetails.phone = phoneCandidates;\n  }\n\n  const state = resolveField(rows, 'state', groupFlags, conflictDetails);\n  const programCandidates = distinctFieldValues(rows, 'program_interest');\n  let programInterest = programCandidates[0] ?? 'Unknown';\n  if (programCandidates.length > 1) {\n    programInterest = 'Unknown';\n    groupFlags.add('PROGRAM_CONFLICT');\n    conflictDetails.program_interest = programCandidates;\n  }\n\n  const normalizedNameCandidates = distinctFieldValues(rows, 'normalized_name');\n  const normalizedName = normalizedNameCandidates[0] ?? null;\n  const dateValues = dateRange(rows);\n  const sources = unique(rows.map((row) => row.source));\n\n  const firstRow = rows[0];\n  let canonicalKey;\n  if (email && normalizedName) {\n    canonicalKey = 'email:' + email + '|name:' + normalizedName;\n  } else if (phone && normalizedName) {\n    canonicalKey = 'phone:' + phone + '|name:' + normalizedName;\n  } else {\n    canonicalKey = 'source:' + slug(firstRow.source) + '|row:' + firstRow.source_row_id;\n  }\n\n  if (usedKeys.has(canonicalKey)) {\n    canonicalKey += '|source:' + slug(firstRow.source) + '|row:' + firstRow.source_row_id;\n  }\n  usedKeys.add(canonicalKey);\n\n  const sourceRecords = groupIndices.map((index) => {\n    const sourceRow = classifiedRows[index];\n    const sourceFlags = new Set(sourceRow.row_quality_flags ?? []);\n    for (const flag of identityFlags[index]) sourceFlags.add(flag);\n    return {\n      ...sourceRow,\n      row_quality_flags: [...sourceFlags],\n    };\n  });\n\n  const qualityFlags = [...groupFlags];\n  let enrollmentIntentScore = 10;\n  if (!email) enrollmentIntentScore -= 3;\n  if (programInterest === 'Unknown') enrollmentIntentScore -= 3;\n  if (!phone) enrollmentIntentScore -= 2;\n  if (!state) enrollmentIntentScore -= 2;\n  enrollmentIntentScore = Math.max(1, Math.min(10, enrollmentIntentScore));\n\n  canonicalLeads.push({\n    canonical_key: canonicalKey,\n    full_name: fullName,\n    email,\n    phone,\n    state,\n    program_interest: programInterest,\n    enrollment_intent_score: enrollmentIntentScore,\n    sources,\n    source_count: sourceRecords.length,\n    first_submitted_at: dateValues.first,\n    last_submitted_at: dateValues.last,\n    needs_human_review: qualityFlags.length > 0,\n    quality_flags: qualityFlags,\n    conflict_details: conflictDetails,\n    source_records: sourceRecords,\n  });\n}\n\nif (canonicalLeads.length === 0) {\n  throw new Error('Canonicalization produced no usable leads');\n}\n\nreturn canonicalLeads.map((json) => ({ json }));\n"
+      },
+      "id": "e659cd69-2ca4-46ad-b959-2dd54be9a7db",
+      "name": "Canonicalize Leads",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nreturn $input.all().map((item) => {\n  const lead = item.json ?? {};\n  return {\n    json: {\n      canonical_key: lead.canonical_key ?? null,\n      full_name: lead.full_name ?? null,\n      email: lead.email ?? null,\n      phone: lead.phone ?? null,\n      state: lead.state ?? null,\n      program_interest: lead.program_interest ?? 'Unknown',\n      enrollment_intent_score: lead.enrollment_intent_score ?? 1,\n      sources: Array.isArray(lead.sources) ? lead.sources.join(' | ') : '',\n      source_count: lead.source_count ?? 0,\n      first_submitted_at: lead.first_submitted_at ?? null,\n      last_submitted_at: lead.last_submitted_at ?? null,\n      needs_human_review: lead.needs_human_review === true,\n      quality_flags: Array.isArray(lead.quality_flags) ? lead.quality_flags.join(' | ') : '',\n      conflict_details: JSON.stringify(lead.conflict_details ?? {}),\n    },\n  };\n});\n"
+      },
+      "id": "f9f02ee3-04f2-4e34-aa48-b8972607ffbc",
+      "name": "Shape Normalized CSV Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        -272
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "delimiter": ",",
+          "fileName": "Lead Data Quality_normalized_leads.csv",
+          "headerRow": true
+        }
+      },
+      "id": "bd3c48bb-0bbb-4a29-b2f7-9869cab53594",
+      "name": "Convert Normalized Leads to CSV",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1792,
+        -272
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst canonicalLeads = $input.all().map((item) => item.json ?? {});\nconst rawRows = $('Normalize and Validate Rows').all().map((item) => item.json ?? {});\n\nif (rawRows.length === 0 || canonicalLeads.length === 0) {\n  throw new Error('Quality report cannot be built without raw and canonical rows');\n}\n\nfunction countFlags(items, fieldName) {\n  const counts = {};\n  for (const item of items) {\n    for (const flag of item[fieldName] ?? []) {\n      counts[flag] = (counts[flag] ?? 0) + 1;\n    }\n  }\n  return counts;\n}\n\nfunction countBySource(items, predicate) {\n  const counts = {};\n  for (const item of items) {\n    if (!predicate(item)) continue;\n    counts[item.source] = (counts[item.source] ?? 0) + 1;\n  }\n  return counts;\n}\n\nfunction formatCounts(counts) {\n  const entries = Object.entries(counts).sort((left, right) => left[0].localeCompare(right[0]));\n  return entries.length\n    ? entries.map(([key, value]) => '- ' + key + ': ' + String(value)).join('\\n')\n    : '- None';\n}\n\nfunction formatSourceCounts(counts) {\n  const entries = Object.entries(counts).sort((left, right) => left[0].localeCompare(right[0]));\n  return entries.length\n    ? entries.map(([key, value]) => key + ' (' + String(value) + ')').join(', ')\n    : 'none';\n}\n\nfunction cell(value) {\n  return String(value ?? 'null')\n    .replace(/\\|/g, '\\\\|')\n    .replace(/\\r?\\n/g, ' ');\n}\n\nconst rowFlagCounts = countFlags(rawRows, 'row_quality_flags');\nconst canonicalFlagCounts = countFlags(canonicalLeads, 'quality_flags');\nconst actionCounts = countFlags(rawRows, 'normalization_actions');\nconst duplicateGroups = canonicalLeads.filter((lead) => Number(lead.source_count) > 1);\nconst phoneConflictLeads = canonicalLeads.filter((lead) => (lead.quality_flags ?? []).includes('PHONE_CONFLICT'));\nconst reviewLeads = canonicalLeads.filter((lead) => lead.needs_human_review === true);\n\nconst missingPhoneBySource = countBySource(\n  rawRows,\n  (row) => (row.row_quality_flags ?? []).includes('MISSING_PHONE'),\n);\nconst missingStateBySource = countBySource(\n  rawRows,\n  (row) => (row.row_quality_flags ?? []).includes('MISSING_STATE'),\n);\nconst unresolvedProgramBySource = countBySource(\n  rawRows,\n  (row) => (row.row_quality_flags ?? []).some(\n    (flag) => ['MISSING_PROGRAM', 'UNCERTAIN_PROGRAM', 'UNRECOGNIZED_PROGRAM'].includes(flag),\n  ),\n);\nconst sourceIssueCounts = countBySource(\n  rawRows,\n  (row) => (row.row_quality_flags ?? []).length > 0,\n);\n\nconst sourceNames = [...new Set(rawRows.map((row) => row.source))];\nconst sourceTotals = {};\nfor (const source of sourceNames) {\n  sourceTotals[source] = rawRows.filter((row) => row.source === source).length;\n}\nconst mostFlaggedSource = Object.entries(sourceIssueCounts)\n  .sort((left, right) => right[1] - left[1])[0];\n\nconst reportLines = [];\nreportLines.push('# Lead Data Quality data quality report');\nreportLines.push('');\nreportLines.push('## Summary');\nreportLines.push('');\nreportLines.push('- Input rows: ' + String(rawRows.length));\nreportLines.push('- Canonical leads: ' + String(canonicalLeads.length));\nreportLines.push('- Duplicate groups merged: ' + String(duplicateGroups.length));\nreportLines.push('- Raw source totals: ' + formatSourceCounts(sourceTotals));\nreportLines.push('- Leads requiring human review: ' + String(reviewLeads.length));\nreportLines.push('');\nreportLines.push('## Quality issue counts');\nreportLines.push('');\nreportLines.push('### Row-level flags');\nreportLines.push('');\nreportLines.push(formatCounts(rowFlagCounts));\nreportLines.push('');\nreportLines.push('### Canonical review flags');\nreportLines.push('');\nreportLines.push(formatCounts(canonicalFlagCounts));\nreportLines.push('');\nreportLines.push('## Specific patterns found');\nreportLines.push('');\nreportLines.push(\n  '- ' + String(rawRows.length) + ' raw rows reduced to ' + String(canonicalLeads.length)\n  + ' canonical leads through ' + String(duplicateGroups.length) + ' duplicate-group merges.',\n);\nreportLines.push(\n  '- ' + String(phoneConflictLeads.length)\n  + ' merged duplicate groups contain conflicting phone values; those canonical phones remain null.',\n);\nreportLines.push(\n  '- Missing phone values: ' + formatSourceCounts(missingPhoneBySource) + '.',\n);\nreportLines.push(\n  '- Missing state values: ' + formatSourceCounts(missingStateBySource) + '.',\n);\nreportLines.push(\n  '- Unresolved program values: ' + formatSourceCounts(unresolvedProgramBySource)\n  + '; these become Unknown and reduce the score.',\n);\nif (mostFlaggedSource) {\n  reportLines.push(\n    '- Missing or uncertain core fields are concentrated in ' + mostFlaggedSource[0]\n    + ' (' + String(mostFlaggedSource[1]) + ' affected source rows), rather than being evenly distributed.',\n  );\n}\nreportLines.push('');\nreportLines.push('## Silently normalized');\nreportLines.push('');\nreportLines.push(\n  'Only safe formatting changes were applied. No identity value, program, consent value, or missing field was invented.',\n);\nreportLines.push(formatCounts(actionCounts));\nreportLines.push('');\nreportLines.push('## Left for human review');\nreportLines.push('');\nreportLines.push(\n  'Conflicting phones, identity conflicts, possible duplicate phones, missing or invalid contact data, '\n  + 'and missing, uncertain, or unrecognized programs are retained as explicit flags.',\n);\nreportLines.push('');\nreportLines.push('| Canonical lead | Email | Score | Sources | Flags | Conflict details |');\nreportLines.push('| --- | --- | ---: | --- | --- | --- |');\nif (reviewLeads.length === 0) {\n  reportLines.push('| None |  |  |  |  |  |');\n} else {\n  for (const lead of reviewLeads) {\n    reportLines.push(\n      '| ' + cell(lead.full_name)\n      + ' | ' + cell(lead.email)\n      + ' | ' + cell(lead.enrollment_intent_score)\n      + ' | ' + cell((lead.sources ?? []).join(', '))\n      + ' | ' + cell((lead.quality_flags ?? []).join(', '))\n      + ' | ' + cell(JSON.stringify(lead.conflict_details ?? {}))\n      + ' |',\n    );\n  }\n}\nreportLines.push('');\nreportLines.push('## Scoring note');\nreportLines.push('');\nreportLines.push(\n  'The enrollment intent score is a transparent readiness heuristic. Missing email, unknown program, '\n  + 'missing or unresolved phone, and missing state reduce the score; the score is not a validated enrollment probability.',\n);\n\nconst reportMarkdown = reportLines.join('\\n');\nreturn [{\n  json: {\n    report_markdown: reportMarkdown,\n    input_row_count: rawRows.length,\n    canonical_lead_count: canonicalLeads.length,\n    duplicate_groups_merged: duplicateGroups.length,\n    review_lead_count: reviewLeads.length,\n  },\n}];\n"
+      },
+      "id": "632efceb-06b9-4086-8353-fc24136167d4",
+      "name": "Build Data Quality Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "toText",
+        "sourceProperty": "report_markdown",
+        "options": {
+          "encoding": "utf8",
+          "fileName": "DATA_QUALITY_REPORT.md"
+        }
+      },
+      "id": "6a29585e-0b80-49cc-86d4-9a7bafc63919",
+      "name": "Convert Quality Report to Markdown",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1792,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.canonical_leads (\n  canonical_key,\n  full_name,\n  email,\n  phone,\n  state,\n  program_interest,\n  enrollment_intent_score,\n  sources,\n  source_count,\n  first_submitted_at,\n  last_submitted_at,\n  needs_human_review,\n  quality_flags,\n  conflict_details,\n  source_records,\n  updated_at\n) VALUES (\n  $1,\n  NULLIF($2, 'null'),\n  NULLIF($3, 'null'),\n  NULLIF($4, 'null'),\n  NULLIF($5, 'null'),\n  $6,\n  $7::smallint,\n  $8::jsonb,\n  $9::integer,\n  NULLIF($10, 'null')::timestamptz,\n  NULLIF($11, 'null')::timestamptz,\n  $12::boolean,\n  $13::jsonb,\n  $14::jsonb,\n  $15::jsonb,\n  $16::timestamptz\n)\nON CONFLICT (canonical_key) DO UPDATE SET\n  full_name = EXCLUDED.full_name,\n  email = EXCLUDED.email,\n  phone = EXCLUDED.phone,\n  state = EXCLUDED.state,\n  program_interest = EXCLUDED.program_interest,\n  enrollment_intent_score = EXCLUDED.enrollment_intent_score,\n  sources = EXCLUDED.sources,\n  source_count = EXCLUDED.source_count,\n  first_submitted_at = EXCLUDED.first_submitted_at,\n  last_submitted_at = EXCLUDED.last_submitted_at,\n  needs_human_review = EXCLUDED.needs_human_review,\n  quality_flags = EXCLUDED.quality_flags,\n  conflict_details = EXCLUDED.conflict_details,\n  source_records = EXCLUDED.source_records,\n  updated_at = EXCLUDED.updated_at",
+        "options": {
+          "queryBatching": "transaction",
+          "queryReplacement": "={{ $(\"Canonicalize Leads\").item.json.canonical_key }},={{ $(\"Canonicalize Leads\").item.json.full_name }},={{ $(\"Canonicalize Leads\").item.json.email }},={{ $(\"Canonicalize Leads\").item.json.phone }},={{ $(\"Canonicalize Leads\").item.json.state }},={{ $(\"Canonicalize Leads\").item.json.program_interest }},={{ $(\"Canonicalize Leads\").item.json.enrollment_intent_score }},={{ $(\"Canonicalize Leads\").item.json.sources }},={{ $(\"Canonicalize Leads\").item.json.source_count }},={{ $(\"Canonicalize Leads\").item.json.first_submitted_at }},={{ $(\"Canonicalize Leads\").item.json.last_submitted_at }},={{ $(\"Canonicalize Leads\").item.json.needs_human_review }},={{ $(\"Canonicalize Leads\").item.json.quality_flags }},={{ $(\"Canonicalize Leads\").item.json.conflict_details }},={{ $(\"Canonicalize Leads\").item.json.source_records }},={{ $now.toISO() }}",
+          "treatQueryParametersInSingleQuotesAsText": false,
+          "replaceEmptyStrings": true
+        }
+      },
+      "id": "6330fc1b-6f61-47bd-9a9c-18d7b36b0214",
+      "name": "Upsert Canonical Leads to Supabase",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1568,
+        304
+      ],
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const expected = [\n  'Lead Data Quality_leads_raw_facebook.csv',\n  'Lead Data Quality_leads_raw_google.csv',\n  'Lead Data Quality_leads_raw_heyflow.csv',\n];\n\nconst items = $input.all();\nconst byName = new Map();\n\nfor (const item of items) {\n  const file = item.json ?? {};\n  const name = String(file.name ?? '').trim();\n\n  if (!expected.includes(name)) {\n    throw new Error('Unexpected file returned from the configured Lead Data Quality input folder: ' + (name || 'unnamed file'));\n  }\n\n  if (byName.has(name)) {\n    throw new Error('Duplicate required input file found in the configured Lead Data Quality input folder: ' + name);\n  }\n\n  if (!file.id) {\n    throw new Error('Required input file has no Drive file ID: ' + name);\n  }\n\n  byName.set(name, file);\n}\n\nconst missing = expected.filter((name) => !byName.has(name));\nif (missing.length > 0 || items.length !== expected.length) {\n  throw new Error(\n    'Lead Data Quality input validation failed. Expected exactly three files '\n    + expected.join(', ')\n    + '; missing: '\n    + (missing.join(', ') || 'none')\n    + '; returned item count: '\n    + String(items.length),\n  );\n}\n\nreturn expected.map((name) => ({\n  json: {\n    ...byName.get(name),\n    Lead Data Quality_input_file_name: name,\n  },\n}));\n"
+      },
+      "id": "2d8b7739-ad07-4bc0-92c2-16a7586ff955",
+      "name": "Validate Required Input Files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        112
+      ],
+      "notes": "Fail loudly if the dedicated Drive input folder does not contain exactly the three expected Lead Data Quality CSVs."
+    },
+    {
+      "parameters": {
+        "operation": "download",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_DRIVE_FILE_ID"
+        },
+        "options": {
+          "binaryPropertyName": "data"
+        }
+      },
+      "id": "19f0f043-0607-4073-b53e-4245c9b65a05",
+      "name": "Download Raw CSVs",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        672,
+        112
+      ],
+      "notes": "Download the validated CSV binaries from Drive so the same workflow is portable across machines."
+    },
+    {
+      "parameters": {
+        "resource": "fileFolder",
+        "queryString": "Lead Data Quality_leads_raw_",
+        "returnAll": true,
+        "filter": {
+          "folderId": {
+            "__rl": true,
+            "mode": "id",
+            "value": "REPLACE_WITH_DRIVE_FOLDER_ID"
+          },
+          "whatToSearch": "files",
+          "includeTrashed": false
+        },
+        "options": {}
+      },
+      "id": "f7f9ea33-215f-4a6c-97c5-01688b997198",
+      "name": "Find Raw CSVs in Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        224,
+        112
+      ],
+      "alwaysOutputData": true,
+      "notes": "Search only the dedicated Lead Data Quality/input folder; never scan the whole Drive."
+    },
+    {
+      "parameters": {
+        "resource": "fileFolder",
+        "queryString": "Lead Data Quality_normalized_leads.csv",
+        "returnAll": true,
+        "filter": {
+          "folderId": {
+            "__rl": true,
+            "mode": "id",
+            "value": "REPLACE_WITH_DRIVE_FOLDER_ID"
+          },
+          "whatToSearch": "files",
+          "includeTrashed": false
+        },
+        "options": {}
+      },
+      "id": "fe383b7f-0583-427f-b1c4-9c0677c67a14",
+      "name": "Find Existing Normalized CSV",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2016,
+        -272
+      ],
+      "alwaysOutputData": true,
+      "notes": "Find the exact normalized CSV in the dedicated output folder so reruns update one stable Drive file."
+    },
+    {
+      "parameters": {
+        "jsCode": "const expectedFileName = 'Lead Data Quality_normalized_leads.csv';\nconst matches = $input.all()\n  .map((item) => item.json ?? {})\n  .filter((file) => file.name === expectedFileName && file.trashed !== true);\n\nif (matches.length > 1) {\n  throw new Error('Multiple exact normalized CSV output files exist in the configured Drive output folder');\n}\n\nconst converted = $('Convert Normalized Leads to CSV').first();\nif (!converted?.binary?.data) {\n  throw new Error('Normalized CSV binary was not available for the Drive output step');\n}\n\nreturn [{\n  json: {\n    existing_file_id: matches[0]?.id ?? null,\n    output_file_name: expectedFileName,\n  },\n  binary: converted.binary,\n}];\n"
+      },
+      "id": "d855d7e9-e99d-4c80-b243-aa8b76ba960d",
+      "name": "Reattach Normalized CSV Binary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        -272
+      ],
+      "notes": "Preserve the generated binary while carrying the exact existing Drive file ID, if any, into the overwrite decision."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.existing_file_id }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c76601b2-deba-4f1f-a713-bd025fb239ea",
+      "name": "Route Normalized CSV",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2464,
+        -272
+      ],
+      "notes": "Update the existing exact output when found; otherwise create it once in the configured output folder."
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_DRIVE_FILE_ID"
+        },
+        "changeFileContent": true,
+        "newUpdatedFileName": "={{ $json.output_file_name }}",
+        "options": {}
+      },
+      "id": "edb42c96-4ad9-4e14-95f5-7725faa4d03b",
+      "name": "Update Normalized CSV in Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2688,
+        -368
+      ],
+      "notes": "Replace the existing normalized CSV content in place to keep reruns idempotent."
+    },
+    {
+      "parameters": {
+        "name": "={{ $json.output_file_name }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "REPLACE_WITH_DRIVE_ID"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_DRIVE_FOLDER_ID"
+        },
+        "options": {
+          "simplifyOutput": true
+        }
+      },
+      "id": "bd5ae44e-bd1c-4f70-8e7e-6da98fa9adcb",
+      "name": "Upload Normalized CSV to Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2688,
+        -176
+      ],
+      "notes": "Create the normalized CSV in the configured output folder only when the exact file does not exist."
+    },
+    {
+      "parameters": {
+        "resource": "fileFolder",
+        "queryString": "DATA_QUALITY_REPORT.md",
+        "returnAll": true,
+        "filter": {
+          "folderId": {
+            "__rl": true,
+            "mode": "id",
+            "value": "REPLACE_WITH_DRIVE_FOLDER_ID"
+          },
+          "whatToSearch": "files",
+          "includeTrashed": false
+        },
+        "options": {}
+      },
+      "id": "7f142bfe-7e5a-4e83-a9dd-d2d9155cd164",
+      "name": "Find Existing Quality Report",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2016,
+        112
+      ],
+      "alwaysOutputData": true,
+      "notes": "Find the exact Markdown quality report in the dedicated output folder so reruns update one stable Drive file."
+    },
+    {
+      "parameters": {
+        "jsCode": "const expectedFileName = 'DATA_QUALITY_REPORT.md';\nconst matches = $input.all()\n  .map((item) => item.json ?? {})\n  .filter((file) => file.name === expectedFileName && file.trashed !== true);\n\nif (matches.length > 1) {\n  throw new Error('Multiple exact quality report output files exist in the configured Drive output folder');\n}\n\nconst converted = $('Convert Quality Report to Markdown').first();\nif (!converted?.binary?.data) {\n  throw new Error('Quality report binary was not available for the Drive output step');\n}\n\nreturn [{\n  json: {\n    existing_file_id: matches[0]?.id ?? null,\n    output_file_name: expectedFileName,\n  },\n  binary: converted.binary,\n}];\n"
+      },
+      "id": "764b1978-a2f6-4f68-b0ad-7ed74018a052",
+      "name": "Reattach Quality Report Binary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        112
+      ],
+      "notes": "Preserve the generated report binary while carrying the exact existing Drive file ID, if any, into the overwrite decision."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.existing_file_id }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              },
+              "rightValue": ""
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "277287b9-5443-471b-bbd7-61224005f153",
+      "name": "Route Quality Report",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2464,
+        112
+      ],
+      "notes": "Update the existing exact report when found; otherwise create it once in the configured output folder."
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_DRIVE_FILE_ID"
+        },
+        "changeFileContent": true,
+        "newUpdatedFileName": "={{ $json.output_file_name }}",
+        "options": {}
+      },
+      "id": "b5ae311a-fadb-4fd8-a5c0-6df8fecb6b7b",
+      "name": "Update Quality Report in Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2688,
+        16
+      ],
+      "notes": "Replace the existing quality report content in place to keep reruns idempotent."
+    },
+    {
+      "parameters": {
+        "name": "={{ $json.output_file_name }}",
+        "driveId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "REPLACE_WITH_DRIVE_ID"
+        },
+        "folderId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_DRIVE_FOLDER_ID"
+        },
+        "options": {
+          "simplifyOutput": true
+        }
+      },
+      "id": "9cda1c88-f566-4d87-b12f-e8500b5aaffc",
+      "name": "Upload Quality Report to Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        2688,
+        208
+      ],
+      "notes": "Create the Markdown quality report in the configured output folder only when the exact file does not exist."
+    }
+  ],
+  "connections": {
+    "Normalize and Validate Rows": {
+      "main": [
+        [
+          {
+            "node": "Canonicalize Leads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Canonicalize Leads": {
+      "main": [
+        [
+          {
+            "node": "Shape Normalized CSV Rows",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Data Quality Report",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Upsert Canonical Leads to Supabase",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract CSV Rows": {
+      "main": [
+        [
+          {
+            "node": "Normalize and Validate Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Shape Normalized CSV Rows": {
+      "main": [
+        [
+          {
+            "node": "Convert Normalized Leads to CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Data Quality Report": {
+      "main": [
+        [
+          {
+            "node": "Convert Quality Report to Markdown",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Required Input Files": {
+      "main": [
+        [
+          {
+            "node": "Download Raw CSVs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Raw CSVs": {
+      "main": [
+        [
+          {
+            "node": "Extract CSV Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start Lead Data Quality Pipeline": {
+      "main": [
+        [
+          {
+            "node": "Find Raw CSVs in Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Raw CSVs in Drive": {
+      "main": [
+        [
+          {
+            "node": "Validate Required Input Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert Normalized Leads to CSV": {
+      "main": [
+        [
+          {
+            "node": "Find Existing Normalized CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Existing Normalized CSV": {
+      "main": [
+        [
+          {
+            "node": "Reattach Normalized CSV Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reattach Normalized CSV Binary": {
+      "main": [
+        [
+          {
+            "node": "Route Normalized CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Normalized CSV": {
+      "main": [
+        [
+          {
+            "node": "Update Normalized CSV in Drive",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upload Normalized CSV to Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert Quality Report to Markdown": {
+      "main": [
+        [
+          {
+            "node": "Find Existing Quality Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Existing Quality Report": {
+      "main": [
+        [
+          {
+            "node": "Reattach Quality Report Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reattach Quality Report Binary": {
+      "main": [
+        [
+          {
+            "node": "Route Quality Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Quality Report": {
+      "main": [
+        [
+          {
+            "node": "Update Quality Report in Drive",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upload Quality Report to Drive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  }
+}

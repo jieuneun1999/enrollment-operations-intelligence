@@ -1,0 +1,736 @@
+{
+  "name": "Analyze Funnel and Recover Stalled Leads",
+  "nodes": [
+    {
+      "id": "f0fe1114-97ed-4246-9519-d2dc68ef2b2e",
+      "name": "Start Funnel Intelligence",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        192
+      ]
+    },
+    {
+      "id": "b2e9cd35-95e1-4da2-8ea4-d376d4333978",
+      "name": "Find Funnel Intelligence Event Log",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        224,
+        192
+      ],
+      "parameters": {
+        "resource": "fileFolder",
+        "operation": "search",
+        "authentication": "oAuth2",
+        "searchMethod": "name",
+        "queryString": "Funnel Intelligence_lead_events_log.csv",
+        "returnAll": true,
+        "filter": {
+          "folderId": {
+            "__rl": true,
+            "mode": "id",
+            "value": "REPLACE_WITH_DRIVE_FOLDER_ID"
+          },
+          "whatToSearch": "files",
+          "includeTrashed": false
+        },
+        "options": {
+          "fields": [
+            "id",
+            "name",
+            "mimeType",
+            "trashed",
+            "webViewLink"
+          ]
+        }
+      }
+    },
+    {
+      "id": "d5bebc61-c2b5-42f2-b85f-c770757c5ac3",
+      "name": "Validate Funnel Intelligence Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        192
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst expectedName = 'Funnel Intelligence_lead_events_log.csv';\nconst candidates = $input.all()\n  .map((item) => item.json || {})\n  .filter((file) => file.trashed !== true && file.name === expectedName && file.id);\nif (candidates.length === 0) {\n  throw new Error('Funnel Intelligence input validation failed: Funnel Intelligence_lead_events_log.csv was not found in the configured Drive input folder.');\n}\nif (candidates.length > 1) {\n  throw new Error('Funnel Intelligence input validation failed: multiple exact Funnel Intelligence_lead_events_log.csv files were found in the configured Drive input folder.');\n}\nreturn [{ json: { ...candidates[0], Funnel Intelligence_input_file_name: expectedName } }];\n"
+      }
+    },
+    {
+      "id": "803b03d6-fc3b-422a-b5fe-7ec1d1a6314d",
+      "name": "Download Funnel Intelligence Event Log",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [
+        672,
+        192
+      ],
+      "parameters": {
+        "resource": "file",
+        "operation": "download",
+        "authentication": "oAuth2",
+        "fileId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_DRIVE_FILE_ID"
+        },
+        "options": {
+          "binaryPropertyName": "data"
+        }
+      }
+    },
+    {
+      "id": "a51f21a7-7f5f-4399-aa8c-78a7268db6ae",
+      "name": "Extract CSV Event Rows",
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        896,
+        192
+      ],
+      "parameters": {
+        "operation": "csv",
+        "binaryPropertyName": "data",
+        "options": {
+          "delimiter": ",",
+          "encoding": "utf8",
+          "headerRow": true,
+          "includeEmptyCells": true,
+          "maxRowCount": -1,
+          "stripBOM": true
+        },
+        "keepSource": "json"
+      }
+    },
+    {
+      "id": "66ea6ee3-b107-4f30-9049-3494ecb3a86e",
+      "name": "Analyze Funnel and Build Recovery Queue",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        192
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst REQUIRED_FIELDS = ['lead_id', 'source', 'program_interest', 'event_type', 'event_timestamp', 'days_since_form_submit', 'advisor_id', 'notes'];\nconst SLA_HOURS = 48;\nconst HOURS_PER_DAY = 24;\nconst MS_PER_HOUR = 60 * 60 * 1000;\n\nfunction scalar(value) {\n  return value === undefined || value === null ? '' : String(value).trim();\n}\n\nfunction parseTimestamp(value) {\n  const text = scalar(value);\n  if (!text) return null;\n  let candidate = text;\n  const separatorIndex = text.indexOf(' ');\n  if (separatorIndex > 0) {\n    const datePart = text.slice(0, separatorIndex);\n    const timeParts = text.slice(separatorIndex + 1).trim().split(':');\n    if (datePart.length === 10 && timeParts.length === 3) {\n      candidate = datePart + 'T'\n        + timeParts[0].padStart(2, '0') + ':'\n        + timeParts[1].padStart(2, '0') + ':'\n        + timeParts[2].padStart(2, '0') + 'Z';\n    }\n  }\n  const parsed = Date.parse(candidate);\n  return Number.isFinite(parsed) ? parsed : null;\n}\n\nfunction round2(value) {\n  return Math.round(value * 100) / 100;\n}\n\nfunction percent(numerator, denominator) {\n  return denominator ? round2((numerator / denominator) * 100) : 0;\n}\n\nfunction percentText(numerator, denominator, label) {\n  return String(numerator) + ' / ' + String(denominator) + ' = ' + percent(numerator, denominator).toFixed(2) + '% of ' + label;\n}\n\nfunction hasEvent(lead, type) {\n  return lead.events.some((event) => event.type === type);\n}\n\nfunction firstEventMs(lead, type) {\n  const values = lead.events\n    .filter((event) => event.type === type && event.timestampMs !== null)\n    .map((event) => event.timestampMs);\n  return values.length ? Math.min(...values) : null;\n}\n\nfunction countEvent(leads, type) {\n  return leads.filter((lead) => hasEvent(lead, type)).length;\n}\n\nconst inputItems = $input.all();\nif (!inputItems.length) throw new Error('Funnel Intelligence analysis failed: the CSV contained zero rows.');\n\nconst rows = inputItems.map((item) => item.json || {});\nconst missingFields = REQUIRED_FIELDS.filter((field) => !rows.some((row) => Object.prototype.hasOwnProperty.call(row, field)));\nif (missingFields.length) {\n  throw new Error('Funnel Intelligence analysis failed: required CSV fields are unavailable: ' + missingFields.join(', '));\n}\n\nconst grouped = new Map();\nlet invalidTimestampRows = 0;\nlet invalidStructureRows = 0;\n\nfor (const row of rows) {\n  const leadId = scalar(row.lead_id);\n  const eventType = scalar(row.event_type);\n  if (!leadId || !eventType) {\n    invalidStructureRows += 1;\n    continue;\n  }\n  const timestampText = scalar(row.event_timestamp);\n  const timestampMs = parseTimestamp(timestampText);\n  if (timestampText && timestampMs === null) invalidTimestampRows += 1;\n  if (!grouped.has(leadId)) grouped.set(leadId, { lead_id: leadId, events: [] });\n  grouped.get(leadId).events.push({ type: eventType, timestampMs });\n}\n\nif (!grouped.size) throw new Error('Funnel Intelligence analysis failed: no valid lead lifecycle groups were found.');\n\nconst allLeads = Array.from(grouped.values());\nconst leads = allLeads.filter((lead) => hasEvent(lead, 'form_submitted'));\nif (!leads.length) throw new Error('Funnel Intelligence analysis failed: no form_submitted leads were found.');\n\nconst validTimestampValues = allLeads\n  .flatMap((lead) => lead.events.map((event) => event.timestampMs))\n  .filter((timestampMs) => timestampMs !== null);\nif (!validTimestampValues.length) throw new Error('Funnel Intelligence analysis failed: no valid event_timestamp values were found.');\n\nconst analysisAsOfMs = Math.max(...validTimestampValues);\nconst submittedCount = leads.length;\nconst emailSentCount = countEvent(leads, 'email_sent');\nconst emailOpenedCount = countEvent(leads, 'email_opened');\nconst emailClickedCount = countEvent(leads, 'email_clicked');\nconst attemptedCount = countEvent(leads, 'advisor_call_attempted');\nconst connectedCount = countEvent(leads, 'advisor_call_connected');\nconst introSentCount = countEvent(leads, 'school_intro_sent');\nconst introConfirmedCount = countEvent(leads, 'school_intro_confirmed');\nconst handoffCount = countEvent(leads, 'enrollment_handoff_completed');\nconst neverCalledLeads = leads.filter((lead) => !hasEvent(lead, 'advisor_call_attempted'));\nconst neverCalledCount = neverCalledLeads.length;\nconst neverCalledOpenedCount = neverCalledLeads.filter((lead) => hasEvent(lead, 'email_opened')).length;\nconst neverCalledClickedCount = neverCalledLeads.filter((lead) => hasEvent(lead, 'email_clicked')).length;\n\nconst firstCallDurationsHours = [];\nlet withinSlaCount = 0;\nfor (const lead of leads) {\n  const formSubmittedMs = firstEventMs(lead, 'form_submitted');\n  const firstAttemptMs = firstEventMs(lead, 'advisor_call_attempted');\n  if (formSubmittedMs === null || firstAttemptMs === null) continue;\n  const elapsedHours = (firstAttemptMs - formSubmittedMs) / MS_PER_HOUR;\n  if (elapsedHours < 0) continue;\n  firstCallDurationsHours.push(elapsedHours);\n  if (elapsedHours <= SLA_HOURS) withinSlaCount += 1;\n}\n\nconst orderedDurations = firstCallDurationsHours.slice().sort((a, b) => a - b);\nconst averageDaysToAttempt = orderedDurations.length\n  ? round2(orderedDurations.reduce((sum, value) => sum + value, 0) / orderedDurations.length / HOURS_PER_DAY)\n  : 0;\nconst midpoint = Math.floor(orderedDurations.length / 2);\nconst medianHours = orderedDurations.length % 2\n  ? orderedDurations[midpoint]\n  : (orderedDurations[midpoint - 1] + orderedDurations[midpoint]) / 2;\nconst medianDaysToAttempt = orderedDurations.length ? round2(medianHours / HOURS_PER_DAY) : 0;\n\nconst recoveryQueue = neverCalledLeads\n  .map((lead) => {\n    const formSubmittedMs = firstEventMs(lead, 'form_submitted');\n    if (formSubmittedMs === null) return null;\n    const hoursWithoutAdvisorAttempt = (analysisAsOfMs - formSubmittedMs) / MS_PER_HOUR;\n    if (hoursWithoutAdvisorAttempt < SLA_HOURS) return null;\n    const emailOpened = hasEvent(lead, 'email_opened');\n    const emailClicked = hasEvent(lead, 'email_clicked');\n    const priority = emailClicked ? 'P1' : emailOpened ? 'P2' : 'P3';\n    const reason = emailClicked\n      ? 'Clicked email but no recorded advisor call attempt'\n      : emailOpened\n        ? 'Opened email but no recorded advisor call attempt'\n        : 'No email open or click and no recorded advisor call attempt';\n    return {\n      lead_id: lead.lead_id,\n      form_submitted_at: new Date(formSubmittedMs).toISOString(),\n      hours_without_advisor_attempt: round2(hoursWithoutAdvisorAttempt),\n      email_opened: emailOpened,\n      email_clicked: emailClicked,\n      priority,\n      reason,\n      analysis_status: 'HISTORICAL_SLA_BREACH'\n    };\n  })\n  .filter((row) => row !== null)\n  .sort((left, right) => {\n    const priorityOrder = { P1: 1, P2: 2, P3: 3 };\n    return priorityOrder[left.priority] - priorityOrder[right.priority]\n      || right.hours_without_advisor_attempt - left.hours_without_advisor_attempt\n      || left.lead_id.localeCompare(right.lead_id);\n  });\n\nconst terminalEventTypes = Array.from(new Set(\n  allLeads.flatMap((lead) => lead.events.map((event) => event.type))\n    .filter((eventType) => eventType === 'lead_marked_cold' || eventType === 'lead_unsubscribed')\n)).sort();\n\nconst funnelRows = [\n  { milestone: 'Form Submitted', leads: submittedCount, percent_of_submitted: 100, conditional_rate_or_note: 'Baseline' },\n  { milestone: 'Email Sent', leads: emailSentCount, percent_of_submitted: percent(emailSentCount, submittedCount), conditional_rate_or_note: percentText(emailSentCount, submittedCount, 'submitted') },\n  { milestone: 'Email Opened', leads: emailOpenedCount, percent_of_submitted: percent(emailOpenedCount, submittedCount), conditional_rate_or_note: percentText(emailOpenedCount, emailSentCount, 'emailed') },\n  { milestone: 'Email Clicked', leads: emailClickedCount, percent_of_submitted: percent(emailClickedCount, submittedCount), conditional_rate_or_note: percentText(emailClickedCount, emailOpenedCount, 'opened') },\n  { milestone: 'Advisor Call Attempted', leads: attemptedCount, percent_of_submitted: percent(attemptedCount, submittedCount), conditional_rate_or_note: percentText(attemptedCount, submittedCount, 'submitted') },\n  { milestone: 'Advisor Call Connected', leads: connectedCount, percent_of_submitted: percent(connectedCount, submittedCount), conditional_rate_or_note: percentText(connectedCount, attemptedCount, 'attempted') },\n  { milestone: 'School Intro Sent', leads: introSentCount, percent_of_submitted: percent(introSentCount, submittedCount), conditional_rate_or_note: percentText(introSentCount, connectedCount, 'connected') },\n  { milestone: 'School Intro Confirmed', leads: introConfirmedCount, percent_of_submitted: percent(introConfirmedCount, submittedCount), conditional_rate_or_note: percentText(introConfirmedCount, introSentCount, 'intros sent') },\n  { milestone: 'Enrollment Handoff Completed', leads: handoffCount, percent_of_submitted: percent(handoffCount, submittedCount), conditional_rate_or_note: percentText(handoffCount, introConfirmedCount, 'confirmed') }\n];\n\nconst neverCalledRate = percent(neverCalledCount, submittedCount);\nconst advisorCoverageRate = percent(attemptedCount, submittedCount);\nconst connectionRate = percent(connectedCount, attemptedCount);\nconst historicalSlaCoverageRate = percent(withinSlaCount, submittedCount);\nconst diagnosis = 'The dominant leak occurs before advisor contact. Only ' + attemptedCount + ' of ' + submittedCount\n  + ' submitted leads received any recorded advisor call attempt, meaning ' + neverCalledRate.toFixed(2)\n  + '% never reached that milestone. This does not appear to be explained only by lack of prospect engagement: among the '\n  + neverCalledCount + ' never-called leads, ' + neverCalledOpenedCount + ' opened an email and ' + neverCalledClickedCount\n  + ' clicked one. Once an advisor call is actually attempted, ' + connectedCount + ' of ' + attemptedCount\n  + ' attempts connect, a ' + connectionRate.toFixed(2) + '% connection rate. The event log does not reveal the underlying organizational cause, such as staffing, assignment, or process ownership, so the automation does not pretend to diagnose that root organizational reason. Instead, it targets the observable failure directly: leads aging without a recorded advisor call attempt.';\n\nconst summary = {\n  total_event_rows: rows.length,\n  submitted_leads: submittedCount,\n  email_sent_leads: emailSentCount,\n  email_opened_leads: emailOpenedCount,\n  email_clicked_leads: emailClickedCount,\n  advisor_call_attempted_leads: attemptedCount,\n  advisor_call_connected_leads: connectedCount,\n  school_intro_sent_leads: introSentCount,\n  school_intro_confirmed_leads: introConfirmedCount,\n  enrollment_handoff_completed_leads: handoffCount,\n  never_called_leads: neverCalledCount,\n  never_called_opened_leads: neverCalledOpenedCount,\n  never_called_clicked_leads: neverCalledClickedCount,\n  advisor_call_coverage_rate_pct: advisorCoverageRate,\n  never_called_rate_pct: neverCalledRate,\n  call_connection_rate_pct: connectionRate,\n  within_48h_first_call_attempt_leads: withinSlaCount,\n  average_days_to_advisor_call_attempt: averageDaysToAttempt,\n  median_days_to_advisor_call_attempt: medianDaysToAttempt,\n  historical_sla_breach_count: recoveryQueue.length,\n  historical_sla_coverage_count_48h: withinSlaCount,\n  historical_sla_coverage_rate_pct: historicalSlaCoverageRate,\n  sla_hours: SLA_HOURS,\n  analysis_as_of: new Date(analysisAsOfMs).toISOString(),\n  invalid_timestamp_row_count: invalidTimestampRows,\n  invalid_structure_row_count: invalidStructureRows,\n  terminal_event_types_observed: terminalEventTypes,\n  terminal_event_exclusions_applied: false,\n  diagnosis\n};\n\nconst monitoring = {\n  metric: 'Advisor Call SLA Coverage',\n  formula: 'new eligible leads receiving advisor_call_attempted within 48 hours of form_submitted / new eligible form_submitted leads',\n  historical_baseline: {\n    within_48_hours: withinSlaCount,\n    eligible_submitted: submittedCount,\n    rate_pct: historicalSlaCoverageRate\n  },\n  first_week_threshold_pct: 50,\n  sla_hours: SLA_HOURS,\n  assumption_note: 'The 48-hour SLA and 50% first-week threshold are provisional prototype assumptions and should be replaced with approved operating targets.',\n  historical_sla_breach_count: recoveryQueue.length,\n  queue_completeness_check: recoveryQueue.length === neverCalledCount\n};\n\nreturn [{ json: { summary, funnel_rows: funnelRows, recovery_queue: recoveryQueue, monitoring } }];\n"
+      }
+    },
+    {
+      "id": "864d6089-2c19-4661-8d25-ef2bae3b0223",
+      "name": "Clear Funnel Analysis",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1344,
+        0
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "authentication": "oAuth2",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_SHEETS_DOCUMENT_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Funnel Analysis",
+          "cachedResultName": "Synthetic demo resource"
+        },
+        "operation": "clear",
+        "clear": "specificRange",
+        "range": "B15:D23"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "a8bcc0c0-8c2b-474f-b7ee-caf200b9a27f",
+      "name": "Prepare Funnel Sheet Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst analysis = $('Analyze Funnel and Build Recovery Queue').first().json;\nconst rows = Array.isArray(analysis.funnel_rows) ? analysis.funnel_rows : [];\nif (!rows.length) throw new Error('Funnel sheet preparation failed: no funnel rows were produced.');\nreturn rows.map((row) => ({ json: row }));\n"
+      }
+    },
+    {
+      "id": "3f2dd222-2208-45a8-a4b8-c90c092c0a53",
+      "name": "Write Funnel Analysis to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1792,
+        0
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "authentication": "oAuth2",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_SHEETS_DOCUMENT_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Funnel Analysis",
+          "cachedResultName": "Synthetic demo resource"
+        },
+        "operation": "update",
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "milestone"
+          ],
+          "schema": [
+            {
+              "id": "milestone",
+              "displayName": "milestone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "leads",
+              "displayName": "leads",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "percent_of_submitted",
+              "displayName": "percent_of_submitted",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "conditional_rate_or_note",
+              "displayName": "conditional_rate_or_note",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "locationDefine": {
+            "values": {
+              "headerRow": 14
+            }
+          },
+          "handlingExtraData": "error"
+        }
+      }
+    },
+    {
+      "id": "ebb0a825-fe19-4c57-97f5-664ca8de6352",
+      "name": "Clear Advisor Recovery Queue",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1344,
+        192
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "clear",
+        "authentication": "oAuth2",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_SHEETS_DOCUMENT_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Advisor Recovery Queue",
+          "cachedResultName": "Synthetic demo resource"
+        },
+        "clear": "wholeSheet",
+        "keepFirstRow": true
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "863ff1a1-0c3c-488b-a683-98fa07b4f64b",
+      "name": "Prepare Recovery Queue Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        192
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst analysis = $('Analyze Funnel and Build Recovery Queue').first().json;\nconst rows = Array.isArray(analysis.recovery_queue) ? analysis.recovery_queue : [];\nif (rows.length) return rows.map((row) => ({ json: row }));\nreturn [{\n  json: {\n    lead_id: '',\n    form_submitted_at: '',\n    hours_without_advisor_attempt: '',\n    email_opened: '',\n    email_clicked: '',\n    priority: '',\n    reason: 'No historical SLA breaches at the analysis cutoff',\n    analysis_status: 'NO_HISTORICAL_SLA_BREACHES'\n  }\n}];\n"
+      }
+    },
+    {
+      "id": "0558c908-a7a6-4d7a-bbfd-e43bc9d56b9b",
+      "name": "Write Advisor Recovery Queue to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1792,
+        192
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "authentication": "oAuth2",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_SHEETS_DOCUMENT_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Advisor Recovery Queue",
+          "cachedResultName": "Synthetic demo resource"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "schema": [
+            {
+              "id": "lead_id",
+              "displayName": "lead_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "form_submitted_at",
+              "displayName": "form_submitted_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "hours_without_advisor_attempt",
+              "displayName": "hours_without_advisor_attempt",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "email_opened",
+              "displayName": "email_opened",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "email_clicked",
+              "displayName": "email_clicked",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "priority",
+              "displayName": "priority",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "reason",
+              "displayName": "reason",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "analysis_status",
+              "displayName": "analysis_status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "locationDefine": {
+            "values": {
+              "headerRow": 1
+            }
+          },
+          "handlingExtraData": "error"
+        }
+      }
+    },
+    {
+      "id": "9f95409e-0196-434a-b834-96c1e63a77a5",
+      "name": "Build Slack Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        384
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nfunction displayPercent(value) {\n  const fixed = Number(value || 0).toFixed(2);\n  return (fixed.endsWith('.00') ? fixed.slice(0, -3) : fixed.endsWith('0') ? fixed.slice(0, -1) : fixed) + '%';\n}\nconst analysis = $('Analyze Funnel and Build Recovery Queue').first().json;\nconst summary = analysis.summary;\nconst queue = Array.isArray(analysis.recovery_queue) ? analysis.recovery_queue : [];\nconst p1 = queue.filter((row) => row.priority === 'P1').length;\nconst p2 = queue.filter((row) => row.priority === 'P2').length;\nconst p3 = queue.filter((row) => row.priority === 'P3').length;\nconst sheetUrl = 'REPLACE_WITH_GOOGLE_RESOURCE_URL';\nconst slackMessage = [\n  ':rotating_light: *Enrollment Operations Advisor Coverage Check*',\n  '',\n  summary.submitted_leads + ' leads submitted',\n  summary.advisor_call_attempted_leads + ' received an advisor call attempt (' + displayPercent(summary.advisor_call_coverage_rate_pct) + ')',\n  summary.never_called_leads + ' never received an advisor call attempt',\n  '',\n  'Among the never-called leads:',\n  '• ' + summary.never_called_opened_leads + ' opened an email',\n  '• ' + summary.never_called_clicked_leads + ' clicked an email',\n  '',\n  'Call connection after an attempt: ' + displayPercent(summary.call_connection_rate_pct),\n  'Historical 48-hour call coverage: ' + summary.historical_sla_coverage_count_48h + '/' + summary.submitted_leads + ' (' + displayPercent(summary.historical_sla_coverage_rate_pct) + ')',\n  '',\n  'Recovery queue:',\n  '• P1: ' + p1,\n  '• P2: ' + p2,\n  '• P3: ' + p3,\n  '',\n  'The dominant observable leak is advisor call coverage before downstream enrollment stages.',\n  'Recovery queue: ' + sheetUrl\n].join(String.fromCharCode(10));\nreturn [{ json: { slack_message: slackMessage, sheet_url: sheetUrl, analysis_as_of: summary.analysis_as_of } }];\n"
+      },
+      "executeOnce": true
+    },
+    {
+      "id": "ab76e7cb-c4d5-4e5d-b9f1-e322501c9e7c",
+      "name": "Send Funnel Intelligence Slack Summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.5,
+      "position": [
+        1568,
+        384
+      ],
+      "parameters": {
+        "resource": "message",
+        "operation": "post",
+        "authentication": "accessToken",
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_SLACK_CHANNEL_ID"
+        },
+        "messageType": "text",
+        "text": "={{ $(\"Build Slack Summary\").item.json.slack_message }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        },
+        "mrkdwn": true,
+        "unfurl_links": false,
+        "unfurl_media": false
+      },
+      "executeOnce": true,
+      "webhookId": "1d48ab45-b026-4bb5-bf46-6499c4fc6e42"
+    },
+    {
+      "id": "2bc7cea9-04b4-439f-8253-546fc9d83d8d",
+      "name": "Clear Overview KPI Rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1344,
+        -192
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "authentication": "oAuth2",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_SHEETS_DOCUMENT_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Funnel Analysis",
+          "cachedResultName": "Synthetic demo resource"
+        },
+        "operation": "clear",
+        "clear": "specificRange",
+        "range": "B5:C12"
+      },
+      "notes": "Clears only the dynamic KPI rows so the title, headers, callouts, and chart remain stable across reruns."
+    },
+    {
+      "id": "66b70939-8cf7-48f5-b8c8-7e323ebf7ea9",
+      "name": "Prepare Overview KPI Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1568,
+        -192
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "\nconst analysis = $('Analyze Funnel and Build Recovery Queue').first().json;\nconst summary = analysis.summary || {};\nconst queue = Array.isArray(analysis.recovery_queue) ? analysis.recovery_queue : [];\nconst submitted = Number(summary.submitted_leads || 0);\nconst attempted = Number(summary.advisor_call_attempted_leads || 0);\nconst connected = Number(summary.advisor_call_connected_leads || 0);\nconst neverCalled = Number(summary.never_called_leads || 0);\nconst opened = Number(summary.never_called_opened_leads || 0);\nconst clicked = Number(summary.never_called_clicked_leads || 0);\nconst within48h = Number(summary.within_48h_first_call_attempt_leads || 0);\nconst p1 = queue.filter((row) => row.priority === 'P1').length;\nconst p2 = queue.filter((row) => row.priority === 'P2').length;\nconst p3 = queue.filter((row) => row.priority === 'P3').length;\nconst percentText = (value) => Number(value || 0).toFixed(2) + '%';\nreturn [\n  { kpi: 'Submitted Leads', value: String(submitted), operator_read: 'Event-log scope' },\n  { kpi: 'Advisor Call Coverage', value: percentText(summary.advisor_call_coverage_rate_pct), operator_read: attempted + ' of ' + submitted + ' received a recorded advisor call attempt' },\n  { kpi: 'Never Called', value: String(neverCalled), operator_read: opened + ' opened; ' + clicked + ' clicked among never-called leads' },\n  { kpi: 'Call Connection Rate', value: percentText(summary.call_connection_rate_pct), operator_read: connected + ' of ' + attempted + ' attempts connected' },\n  { kpi: 'First Call Within 48h', value: percentText(summary.historical_sla_coverage_rate_pct), operator_read: within48h + ' of ' + submitted + ' submitted leads' },\n  { kpi: 'P1 Recovery Leads', value: String(p1), operator_read: 'Clicked email' },\n  { kpi: 'P2 Recovery Leads', value: String(p2), operator_read: 'Opened email' },\n  { kpi: 'P3 Recovery Leads', value: String(p3), operator_read: 'No recorded open or click' }\n].map((row) => ({ json: row }));\n"
+      },
+      "notes": "Maps the analysis summary into the stable KPI block; values remain generated from the workflow run."
+    },
+    {
+      "id": "8f3e6fc5-d202-4d67-a299-03d0ca4f46a5",
+      "name": "Write Overview KPI Rows to Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1792,
+        -192
+      ],
+      "parameters": {
+        "resource": "sheet",
+        "authentication": "oAuth2",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REPLACE_WITH_SHEETS_DOCUMENT_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Funnel Analysis",
+          "cachedResultName": "Synthetic demo resource"
+        },
+        "operation": "update",
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [
+            "kpi"
+          ],
+          "schema": [
+            {
+              "id": "kpi",
+              "displayName": "kpi",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "value",
+              "displayName": "value",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            },
+            {
+              "id": "operator_read",
+              "displayName": "operator_read",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": false
+            }
+          ]
+        },
+        "options": {
+          "cellFormat": "RAW",
+          "locationDefine": {
+            "values": {
+              "headerRow": 4
+            }
+          },
+          "handlingExtraData": "error"
+        }
+      },
+      "notes": "Refreshes the operator-facing KPI block without changing the funnel, queue, or callout structure."
+    }
+  ],
+  "connections": {
+    "Start Funnel Intelligence": {
+      "main": [
+        [
+          {
+            "node": "Find Funnel Intelligence Event Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Funnel Intelligence Event Log": {
+      "main": [
+        [
+          {
+            "node": "Validate Funnel Intelligence Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Funnel Intelligence Input": {
+      "main": [
+        [
+          {
+            "node": "Download Funnel Intelligence Event Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Funnel Intelligence Event Log": {
+      "main": [
+        [
+          {
+            "node": "Extract CSV Event Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract CSV Event Rows": {
+      "main": [
+        [
+          {
+            "node": "Analyze Funnel and Build Recovery Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Funnel and Build Recovery Queue": {
+      "main": [
+        [
+          {
+            "node": "Clear Funnel Analysis",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Clear Advisor Recovery Queue",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Slack Summary",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Clear Overview KPI Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear Funnel Analysis": {
+      "main": [
+        [
+          {
+            "node": "Prepare Funnel Sheet Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Funnel Sheet Rows": {
+      "main": [
+        [
+          {
+            "node": "Write Funnel Analysis to Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear Advisor Recovery Queue": {
+      "main": [
+        [
+          {
+            "node": "Prepare Recovery Queue Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Recovery Queue Rows": {
+      "main": [
+        [
+          {
+            "node": "Write Advisor Recovery Queue to Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Slack Summary": {
+      "main": [
+        [
+          {
+            "node": "Send Funnel Intelligence Slack Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clear Overview KPI Rows": {
+      "main": [
+        [
+          {
+            "node": "Prepare Overview KPI Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Overview KPI Rows": {
+      "main": [
+        [
+          {
+            "node": "Write Overview KPI Rows to Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,14 @@
+# Local secrets and account configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+*credentials*.json
+.n8n/
+
+# Local/editor artifacts
+.DS_Store
+Thumbs.db
+*.log

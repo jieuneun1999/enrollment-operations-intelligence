@@ -1,0 +1,25 @@
+lead_id,created_at,source,display_name,email,phone,program,region,consent,stage,quality_flags
+SYN-001,2026-01-01T09:00:00Z,web_form,Synthetic Case 001,lead001@example.invalid,+1-202-555-0101,Nursing,North,granted,new,
+SYN-002,2026-01-02T09:00:00Z,referral,Synthetic Case 002,lead002@example.invalid,,Information Technology,Central,granted,contacted,missing_phone
+SYN-003,2026-01-03T09:00:00Z,information_session,Synthetic Case 003,lead003@example.invalid,+1-202-555-0103,Business Administration,South,granted,qualified,duplicate_candidate
+SYN-004,2026-01-04T09:00:00Z,web_form,Synthetic Case 004,lead004@example.invalid,+1-202-555-0104,Medical Billing,West,granted,application_started,conflicting_phone
+SYN-005,2026-01-05T09:00:00Z,referral,Synthetic Case 005,lead005@example.invalid,+1-202-555-0105,Unspecified,North,granted,stalled,unknown_program
+SYN-006,2026-01-06T09:00:00Z,information_session,Synthetic Case 006,lead006@example.invalid,+1-202-555-0106,Information Technology,Central,unknown,enrolled,missing_consent
+SYN-007,2026-01-07T09:00:00Z,web_form,Synthetic Case 007,lead007@example.invalid,+1-202-555-0107,Business Administration,South,granted,new,
+SYN-008,2026-01-08T09:00:00Z,referral,Synthetic Case 008,lead008@example.invalid,,Medical Billing,West,granted,contacted,missing_phone
+SYN-009,2026-01-09T09:00:00Z,information_session,Synthetic Case 009,lead009@example.invalid,+1-202-555-0109,Nursing,North,granted,qualified,duplicate_candidate
+SYN-010,2026-01-10T09:00:00Z,web_form,Synthetic Case 010,lead010@example.invalid,+1-202-555-0110,Information Technology,Central,granted,application_started,conflicting_phone
+SYN-011,2026-01-11T09:00:00Z,referral,Synthetic Case 011,lead011@example.invalid,+1-202-555-0111,Unspecified,South,granted,stalled,unknown_program
+SYN-012,2026-01-12T09:00:00Z,information_session,Synthetic Case 012,lead012@example.invalid,+1-202-555-0112,Medical Billing,West,unknown,enrolled,missing_consent
+SYN-013,2026-01-13T09:00:00Z,web_form,Synthetic Case 013,lead013@example.invalid,+1-202-555-0113,Nursing,North,granted,new,
+SYN-014,2026-01-14T09:00:00Z,referral,Synthetic Case 014,lead014@example.invalid,,Information Technology,Central,granted,contacted,missing_phone
+SYN-015,2026-01-15T09:00:00Z,information_session,Synthetic Case 015,lead015@example.invalid,+1-202-555-0115,Business Administration,South,granted,qualified,duplicate_candidate
+SYN-016,2026-01-16T09:00:00Z,web_form,Synthetic Case 016,lead016@example.invalid,+1-202-555-0116,Medical Billing,West,granted,application_started,conflicting_phone
+SYN-017,2026-01-17T09:00:00Z,referral,Synthetic Case 017,lead017@example.invalid,+1-202-555-0117,Unspecified,North,granted,stalled,unknown_program
+SYN-018,2026-01-18T09:00:00Z,information_session,Synthetic Case 018,lead018@example.invalid,+1-202-555-0118,Information Technology,Central,unknown,enrolled,missing_consent
+SYN-019,2026-01-19T09:00:00Z,web_form,Synthetic Case 019,lead019@example.invalid,+1-202-555-0119,Business Administration,South,granted,new,
+SYN-020,2026-01-20T09:00:00Z,referral,Synthetic Case 020,lead020@example.invalid,,Medical Billing,West,granted,contacted,missing_phone
+SYN-021,2026-01-21T09:00:00Z,information_session,Synthetic Case 021,lead021@example.invalid,+1-202-555-0121,Nursing,North,granted,qualified,duplicate_candidate
+SYN-022,2026-01-22T09:00:00Z,web_form,Synthetic Case 022,lead022@example.invalid,+1-202-555-0122,Information Technology,Central,granted,application_started,conflicting_phone
+SYN-023,2026-01-23T09:00:00Z,referral,Synthetic Case 023,lead023@example.invalid,+1-202-555-0123,Unspecified,South,granted,stalled,unknown_program
+SYN-024,2026-01-24T09:00:00Z,information_session,Synthetic Case 024,lead024@example.invalid,+1-202-555-0124,Medical Billing,West,unknown,enrolled,missing_consent
